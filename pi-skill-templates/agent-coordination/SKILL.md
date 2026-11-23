@@ -1,3 +1,8 @@
+---
+name: agent-coordination
+description: Use Pi-en coordination helpers to inspect and update shared issues, requirements, decisions, and agent state when coordination work is requested.
+---
+
 # Agent Coordination
 
 Use this skill when working in a project that contains a Git-backed agent

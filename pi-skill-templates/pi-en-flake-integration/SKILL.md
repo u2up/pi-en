@@ -1,3 +1,8 @@
+---
+name: pi-en-flake-integration
+description: Add, fix, review, or explain Pi-en integration in a project's flake.nix, including the nix develop .#agent entrypoint.
+---
+
 # Pi-en Flake Integration
 
 Use this skill when a user asks you to add, fix, review, or explain Pi-en

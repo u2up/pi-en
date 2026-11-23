@@ -8,11 +8,13 @@
     "ROLE_FILE_SCHEMA.md",
     "extensions/",
     "lib/",
-    "roles/"
+    "roles/",
+    "skills/"
   ],
   "keywords": ["pi-package", "pi-role-manager"],
   "pi": {
-    "extensions": ["./extensions/role-manager.ts"]
+    "extensions": ["./extensions/role-manager.ts"],
+    "skills": ["./skills"]
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": "*"

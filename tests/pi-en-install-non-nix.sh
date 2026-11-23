@@ -43,6 +43,15 @@ PI_EN_INSIDE_SANDBOX=0 "$local_prefix/bin/pien" update --help | grep -q 'pi-en-u
 PI_EN_INSIDE_SANDBOX=0 "$local_prefix/bin/pien" update --help | grep -q -- '--url URL'
 assert_file "$local_prefix/bin/pi-en-coord-repo"
 assert_file "$local_prefix/share/pi-en/install-manifest"
+for skill in agent-coordination pi-en-flake-integration issue-decomposition; do
+  assert_file "$local_prefix/share/pi-en/pi-skill-templates/$skill/SKILL.md"
+  assert_file "$local_prefix/share/pi-en/role-manager/skills/$skill/SKILL.md"
+  grep -qx "name: $skill" "$local_prefix/share/pi-en/pi-skill-templates/$skill/SKILL.md"
+done
+[ ! -L "$local_prefix/share/pi-en/role-manager/skills" ] || {
+  echo 'installed skills must be self-contained, not a sibling symlink' >&2
+  exit 1
+}
 assert_file "$local_prefix/share/bash-completion/completions/pien"
 grep -qx "$local_prefix/share/bash-completion/completions/pien" "$local_prefix/share/pi-en/install-manifest"
 grep -qx "$local_prefix/bin/pi-en-update" "$local_prefix/share/pi-en/install-manifest"

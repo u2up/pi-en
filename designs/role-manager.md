@@ -137,6 +137,13 @@ project/
 
 ## Role-selected skills
 
+Bundled workflow skills use Pi's native package `pi.skills` manifest, not a
+second discovery hook. Sources live in `pi-skill-templates/`, linked as the
+package's `skills/` in source checkouts and embedded there by Nix and non-Nix
+packaging so a sandbox package-only mount is sufficient. They are available without an active role and retain normal package
+filtering. The architect selects `issue-decomposition` and carries the core
+single-cycle issue-scoping rule in its role body.
+
 The optional `skills` frontmatter list is resolved by
 `role-manager/lib/role-skills.mjs` against Pi's catalog before each agent run.
 Only selected metadata is appended to the active-role prompt; skill bodies

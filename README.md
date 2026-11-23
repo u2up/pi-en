@@ -751,9 +751,10 @@ current flake outputs and merge an `agent = pi-en.lib.mkPiShell { ... };`
 devshell that exposes `pien` and pi-en's sandbox/runtime wiring.
 ```
 
-The skill is shipped in `pi-skill-templates/pi-en-flake-integration/` so it is
-available from Nix-built support payloads and non-Nix installs that copy the
-Pi-en support files.
+The skill is shipped in `pi-skill-templates/pi-en-flake-integration/` and
+registered through the bundled role-manager package's `pi.skills` manifest.
+It is discoverable in Nix and non-Nix installations when that package is loaded;
+no manual copy into `.pi/skills/` is needed.
 
 Then use:
 
@@ -1348,9 +1349,14 @@ the project and safe to discard.
 ## 8. Common vs project-specific Pi resources
 
 `pi-en` keeps the runtime separate from user-specific agent behavior. It does
-not ship common rules, skills, prompts, or custom roles itself. Instead,
-`pi-en-bwrap` imports common Pi resources from an external directory into the
-sandbox Pi agent directory.
+not ship user-specific common rules, prompts, or custom roles itself.
+`pi-en-bwrap` imports user-owned common Pi resources from an external directory
+into the sandbox Pi agent directory. Separately, the bundled role-manager
+package exposes Pi-en workflow skills from `pi-skill-templates/`: coordination,
+flake integration, and issue decomposition. These skills are discoverable for
+all roles (and without a role); the architect specifically recommends issue
+decomposition. Full instructions remain lazy-loaded. See
+[`role-manager/README.md`](role-manager/README.md#bundled-skills).
 
 By default, the common directory is the user's normal Pi agent directory:
 

@@ -55,12 +55,17 @@ Inline lists (`skills: ["agent-coordination"]`) also work. Names must use
 lowercase letters, numbers, and single separating hyphens, at most 64
 characters. Names are trimmed and deduplicated in declaration order. Invalid
 lists invalidate the role; missing or empty lists preserve existing behavior.
-Bundled roles have no default skill assignments.
+The bundled architect selects `issue-decomposition`; other bundled roles have
+no role-specific selections yet.
 
 Skills must already be discoverable through Pi's user/project skill directories,
-packages, or configured skill paths. Merely shipping `pi-skill-templates/` does
-not register its skills; a nested coordination checkout's skills also need to
-be made discoverable explicitly. Selection does not install, copy, or scan files.
+packages, or configured skill paths. The role-manager package manifest registers
+Pi-en's bundled sources through `skills/` (linked to `pi-skill-templates/`
+in source checkouts and embedded in Nix/non-Nix packages),
+so these skills are available without copying them into user configuration.
+A nested coordination checkout's customized skills are not automatically
+registered; expose them explicitly when needed. Selection itself does not
+install, copy, or scan files.
 
 Before each agent run, the active role's names are resolved against Pi's skill
 catalog. Selected names, descriptions, and SKILL.md paths are appended to role

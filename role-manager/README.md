@@ -63,6 +63,25 @@ when no session state has been recorded. Use:
 /role-new <name> <goal>     start a fresh session and run one cycle there
 ```
 
+### Bundled skills
+
+The package's native `pi.skills` manifest exposes Pi-en's skills to every role,
+including when no role is active:
+
+- `agent-coordination`: helper-first shared coordination workflows;
+- `pi-en-flake-integration`: integrating Pi-en into an external project flake;
+- `issue-decomposition`: drafting bounded, dependency-ordered implementation
+  issues suitable for a single developer cycle.
+
+Canonical sources live in `pi-skill-templates/`. In source checkouts,
+`role-manager/skills` links to that directory. Nix and non-Nix packaging replace
+that link with a self-contained `skills/` directory, so discovery works even
+when the sandbox mounts only the package. The manifest declares `./skills`.
+No additional discovery extension is needed. Pi's normal package skill filters
+and `pi config` remain available. Auto-loading the role-manager package makes
+these skills discoverable, not eagerly read. Disabling package auto-loading
+also removes this discovery path unless the package is installed explicitly.
+
 ### Extensible skill selection
 
 Role frontmatter can opt into an additive, lazy-loaded skill selection:
@@ -78,7 +97,8 @@ Missing skills warn without blocking the role, and explicit-only skills remain
 explicit-only. Other skills stay available, and tool permissions are unchanged.
 Switching or clearing roles replaces/removes the selection, but cannot erase
 already-read instructions from history; use `/role-new` for clean separation.
-Bundled roles intentionally start with no assignments. See
+The bundled architect selects `issue-decomposition`; other bundled roles have
+no role-specific selections yet. See
 [`ROLE_FILE_SCHEMA.md`](ROLE_FILE_SCHEMA.md#role-selected-skills) for validation,
 override, and compatibility details.
 

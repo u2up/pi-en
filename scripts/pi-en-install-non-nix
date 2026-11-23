@@ -664,6 +664,10 @@ rm -rf "$share_dir/scripts" "$share_dir/role-manager" "$share_dir/pi-skill-templ
 cp -R "$source_root/scripts" "$share_dir/scripts"
 cp -R "$source_root/role-manager" "$share_dir/role-manager"
 cp -R "$source_root/pi-skill-templates" "$share_dir/pi-skill-templates"
+# The sandbox may mount only the role-manager package, not its siblings.
+# Keep the installed package self-contained for native Pi skill discovery.
+rm -rf "$share_dir/role-manager/skills"
+cp -R "$source_root/pi-skill-templates" "$share_dir/role-manager/skills"
 chmod +x "$share_dir/scripts"/pi-en-coord-* \
   "$share_dir/scripts/pi-en-bootstrap-coordination" \
   "$share_dir/scripts/pi-en-bwrap" \

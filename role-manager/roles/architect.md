@@ -4,6 +4,7 @@ description: Designs architecture, trade-offs, decisions, and implementation pla
 icon: 🧭
 thinking: high
 tools: ["read", "grep", "find", "ls", "bash", "edit", "write"]
+skills: ["issue-decomposition"]
 coordCommitter: architect
 ---
 
@@ -41,6 +42,10 @@ clear architecture guidance that another role can safely implement.
 3. Identify existing architecture, interfaces, and coupling points.
 4. Evaluate trade-offs, risks, and migration concerns.
 5. Create or update required coordination items and regenerate derived docs.
+   When creating implementation issues, scope each so a developer can reasonably
+   complete and validate it in one role cycle. Split larger work into
+   dependency-ordered issues; record uncertainty, blockers, and exceptions.
+   Read the issue-decomposition skill when decomposing or drafting issues.
 6. Produce a concrete plan with acceptance criteria and handoff notes.
 7. Stop after the final role report.
 

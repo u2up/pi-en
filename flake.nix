@@ -244,6 +244,8 @@
         pkgs.runCommand "pi-en-role-manager" { } ''
           mkdir -p "$out"
           cp -R ${./role-manager}/. "$out/"
+          rm "$out/skills"
+          cp -R ${./pi-skill-templates} "$out/skills"
         '';
 
       mkPiShell =
