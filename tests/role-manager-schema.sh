@@ -15,6 +15,16 @@ import {
   validateRoleMarkdown,
 } from "./role-manager/lib/role-schema.mjs";
 
+import { resolveRoleSkills, formatRoleSkillsPrompt } from "./role-manager/lib/role-skills.mjs";
+
+assert.deepEqual(resolveRoleSkills({ name: "plain" }, undefined), { skills: [], warnings: [] });
+assert.equal(formatRoleSkillsPrompt([]), "");
+const unavailable = resolveRoleSkills({ name: "skilled", skills: ["test-runner"] }, undefined);
+assert.equal(unavailable.skills.length, 0);
+assert.match(unavailable.warnings[0], /catalog unavailable/);
+const resolvedSkill = { name: "test-runner", description: "Test workflow", filePath: "/skills/test-runner/SKILL.md" };
+assert.deepEqual(resolveRoleSkills({ name: "skilled", skills: ["test-runner", "test-runner"] }, [resolvedSkill]).skills, [resolvedSkill]);
+
 const repoRoot = process.env.REPO_ROOT;
 const rolesDir = join(repoRoot, "role-manager", "roles");
 const expectedRoleTools = new Map([
@@ -93,6 +103,30 @@ assert.ok(
   ),
   invalidTools.warnings.map(formatRoleWarning).join("\n"),
 );
+
+const skillRole = (field) => `---\nname: skilled\ndescription: Skill test\n${field}\n---\n# Instructions\n`;
+for (const field of [
+  'skills: ["agent-coordination", "test-runner", "agent-coordination"]',
+  'skills:\n  - agent-coordination\n  - test-runner\n  - agent-coordination',
+]) {
+  const result = validateRoleMarkdown(skillRole(field));
+  assert.equal(result.valid, true);
+  assert.deepEqual(result.role.skills, ["agent-coordination", "test-runner"]);
+}
+for (const field of ['', 'skills: []']) {
+  const result = validateRoleMarkdown(skillRole(field));
+  assert.equal(result.valid, true);
+  assert.deepEqual(result.role.skills, []);
+}
+for (const field of [
+  'skills: agent-coordination', 'skills: [123]', 'skills: [""]',
+  'skills: ["../escape"]', 'skills: ["Uppercase"]',
+  'skills: ["double--hyphen"]', `skills: ["${"a".repeat(65)}"]`,
+]) {
+  const result = validateRoleMarkdown(skillRole(field));
+  assert.equal(result.valid, false, field);
+  assert.ok(result.warnings.some((warning) => warning.field === "skills"), field);
+}
 
 const tmp = mkdtempSync(join(tmpdir(), "pi-en-roles-"));
 writeFileSync(

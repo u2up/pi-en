@@ -29,6 +29,7 @@ coordCommitter: architect
 | `icon` | no | string | Short visual marker for status, title, or selectors. |
 | `thinking` | no | string | Requested Pi thinking level: `off`, `minimal`, `low`, `medium`, `high`, or `xhigh`. |
 | `tools` | no | string list | Tool allowlist requested while the role is active. |
+| `skills` | no | string list | Additive selection of already-discovered Pi skills by name; defaults to `[]`. |
 | `coordCommitter` | no | string | Role value exported as `PI_EN_COORD_ROLE` for coordination helpers, such as `architect`. Helpers combine it with the agent ID to render actors like `pi/architect`. |
 | `provider` | no | string | Optional provider override for future role activation. |
 | `model` | no | string | Optional model override for future role activation. |
@@ -39,6 +40,49 @@ project-specific extensions. They should not be required by the base roles.
 The validator rejects a role file when `name` or `description` is missing or
 empty. It also rejects malformed known fields such as a non-list `tools` value
 or an unsupported `thinking` value.
+
+## Role-selected skills
+
+Add skills to any role's frontmatter without changing the extension:
+
+```yaml
+skills:
+  - agent-coordination
+  - architecture-review
+```
+
+Inline lists (`skills: ["agent-coordination"]`) also work. Names must use
+lowercase letters, numbers, and single separating hyphens, at most 64
+characters. Names are trimmed and deduplicated in declaration order. Invalid
+lists invalidate the role; missing or empty lists preserve existing behavior.
+Bundled roles have no default skill assignments.
+
+Skills must already be discoverable through Pi's user/project skill directories,
+packages, or configured skill paths. Merely shipping `pi-skill-templates/` does
+not register its skills; a nested coordination checkout's skills also need to
+be made discoverable explicitly. Selection does not install, copy, or scan files.
+
+Before each agent run, the active role's names are resolved against Pi's skill
+catalog. Selected names, descriptions, and SKILL.md paths are appended to role
+guidance; full skill instructions remain lazy-loaded by the model as needed.
+Other skills and explicit `/skill:name` commands remain available. Skills never
+expand tools or role permissions. Skills marked `disable-model-invocation`
+remain explicit-only and are not advertised by role selection.
+
+Missing/explicit-only skills produce non-fatal warnings on the next agent run,
+once per activation (or reload). If the runtime does not expose its catalog,
+selection warns and adds no skill guidance; the role still works normally.
+
+Role switches replace this guidance; `/role-clear` removes it. Resume and branch
+navigation use the current role definition and current catalog, not stored skill
+paths. Use `/reload` after editing definitions or adding skills. Role definitions
+with the same name still override the entire lower-precedence definition; skill
+lists are not implicitly merged. To extend a role, include its full desired list
+in the overriding role file.
+
+Already-read skill bodies can remain in conversation history after switching;
+`/role-new` provides a clean session when isolation matters. Keep mandatory role
+rules in the role body rather than relying on optional skill selection.
 
 ## Instruction body
 

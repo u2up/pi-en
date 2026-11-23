@@ -63,6 +63,25 @@ when no session state has been recorded. Use:
 /role-new <name> <goal>     start a fresh session and run one cycle there
 ```
 
+### Extensible skill selection
+
+Role frontmatter can opt into an additive, lazy-loaded skill selection:
+
+```yaml
+skills: ["agent-coordination", "architecture-review"]
+```
+
+Add/remove names in the role file and run `/reload`; no extension code changes
+are needed. Skills must already be discoverable by Pi. On the next agent run,
+role-manager advertises selected skill metadata, not full instruction bodies.
+Missing skills warn without blocking the role, and explicit-only skills remain
+explicit-only. Other skills stay available, and tool permissions are unchanged.
+Switching or clearing roles replaces/removes the selection, but cannot erase
+already-read instructions from history; use `/role-new` for clean separation.
+Bundled roles intentionally start with no assignments. See
+[`ROLE_FILE_SCHEMA.md`](ROLE_FILE_SCHEMA.md#role-selected-skills) for validation,
+override, and compatibility details.
+
 Role activation persists the active role plus the pre-role model, thinking
 level, and tool selection in the Pi session. When a role requests tools, the
 extension activates the requested tools that the host Pi runtime has

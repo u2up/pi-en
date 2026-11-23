@@ -94,6 +94,7 @@ Recommended fields are formalized in `role-manager/ROLE_FILE_SCHEMA.md`:
 | `icon` | no | Short visual marker for footer/title/status. |
 | `thinking` | no | Requested Pi thinking level. |
 | `tools` | no | Active tool allowlist while the role is active. |
+| `skills` | no | Additive names of discovered Pi skills recommended while active. |
 | `model` / `provider` | no | Optional model override for the role. |
 | `coordCommitter` | no | Role name used for coordination commits. |
 
@@ -133,6 +134,21 @@ project/
     prompts/
     settings.json
 ```
+
+## Role-selected skills
+
+The optional `skills` frontmatter list is resolved by
+`role-manager/lib/role-skills.mjs` against Pi's catalog before each agent run.
+Only selected metadata is appended to the active-role prompt; skill bodies
+remain lazy-loaded. This is an additive recommendation, not a skill allowlist
+or permission grant. Missing and explicit-only skills warn without blocking
+activation. The manager does not install skills or scan extra paths.
+
+Role switches and `/role-clear` replace or remove the selection. Restored
+sessions resolve the current role definition against the current catalog.
+Already-read instructions can remain in conversation history; `/role-new` is
+the clean-session option. See `role-manager/ROLE_FILE_SCHEMA.md` for extension,
+override, validation, and compatibility behavior.
 
 ## Commands
 

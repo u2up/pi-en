@@ -23,6 +23,7 @@ icon: 🧪
 thinking: high
 tools: ["read", "bash", "missing_tool"]
 coordCommitter: ${coordCommitter}
+skills: ["test-workflow", "missing-skill", "manual-only"]
 provider: anthropic
 model: target
 ---
@@ -318,7 +319,7 @@ function createHarness(initialEntries = [], options = {}) {
           type: "before_agent_start",
           prompt: "test",
           systemPrompt,
-          systemPromptOptions: {},
+          systemPromptOptions: options.systemPromptOptions ?? {},
         },
         ctx,
       );
@@ -352,6 +353,47 @@ function createHarness(initialEntries = [], options = {}) {
 }
 
 try {
+  const catalog = [
+    { name: "test-workflow", description: "Run relevant tests", filePath: "/skills/test-workflow/SKILL.md" },
+    { name: "manual-only", description: "Must not advertise", filePath: "/skills/manual/SKILL.md", disableModelInvocation: true },
+    { name: "unrelated-skill", description: "Not selected", filePath: "/skills/unrelated/SKILL.md" },
+  ];
+  const skilled = createHarness([], { systemPromptOptions: { skills: catalog } });
+  await skilled.emit("session_start", { type: "session_start", reason: "startup" });
+  await skilled.commands.get("role").handler("modeler", skilled.ctx);
+  const toolsBeforeSkills = [...skilled.state.activeTools];
+  const skillPrompt = await skilled.buildSystemPrompt("base with global skills");
+  assert.ok(skillPrompt.startsWith("base with global skills"));
+  assert.match(skillPrompt, /Role-selected skills/);
+  assert.match(skillPrompt, /test-workflow.*Run relevant tests.*\/skills\/test-workflow\/SKILL.md/);
+  assert.doesNotMatch(skillPrompt, /Must not advertise|Not selected/);
+  assert.match(skillPrompt, /not an exclusive allowlist/);
+  assert.deepEqual(skilled.state.activeTools, toolsBeforeSkills);
+  assert.equal(skilled.notifications.filter((n) => /missing skill: missing-skill|explicit-only skill: manual-only/.test(n.message)).length, 2);
+  const notices = skilled.notifications.length;
+  await skilled.buildSystemPrompt();
+  assert.equal(skilled.notifications.length, notices, "warnings do not repeat every turn");
+  assert.equal(catalog.length, 3, "selection does not filter the runtime catalog");
+  catalog[0].filePath = "/updated/test-workflow/SKILL.md";
+  assert.match(await skilled.buildSystemPrompt(), /\/updated\/test-workflow\/SKILL.md/);
+  await skilled.emit("session_start", { type: "session_start", reason: "reload" });
+  assert.match(await skilled.buildSystemPrompt(), /Role-selected skills/);
+  assert.equal(skilled.notifications.filter((n) => /missing skill: missing-skill/.test(n.message)).length, 2, "reload refreshes warnings");
+  await skilled.commands.get("role").handler("reviewer", skilled.ctx);
+  assert.doesNotMatch(await skilled.buildSystemPrompt(), /Role-selected skills|test-workflow/);
+  await skilled.commands.get("role-clear").handler("", skilled.ctx);
+  assert.equal(await skilled.buildSystemPrompt(), "base system prompt");
+  // Restoring role state resolves against the current catalog, not a saved path list.
+  const resumedSkills = createHarness([
+    { type: "custom", customType: ROLE_MANAGER_STATE_CUSTOM_TYPE, data: { activeRoleName: "modeler" } },
+  ], { systemPromptOptions: { skills: catalog } });
+  await resumedSkills.emit("session_start", { type: "session_start", reason: "resume" });
+  assert.match(await resumedSkills.buildSystemPrompt(), /Role-selected skills/);
+  resumedSkills.entries.push({ type: "custom", customType: ROLE_MANAGER_STATE_CUSTOM_TYPE, data: { activeRoleName: "reviewer" } });
+  await resumedSkills.emit("session_tree", { type: "session_tree" });
+  assert.doesNotMatch(await resumedSkills.buildSystemPrompt(), /Role-selected skills/);
+  await resumedSkills.commands.get("role-clear").handler("", resumedSkills.ctx);
+
   const harness = createHarness([]);
   await harness.emit("session_start", { type: "session_start", reason: "startup" });
 

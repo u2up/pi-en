@@ -8,6 +8,7 @@ export const SUPPORTED_FRONTMATTER_FIELDS = [
   "icon",
   "thinking",
   "tools",
+  "skills",
   "coordCommitter",
   "provider",
   "model",
@@ -139,7 +140,7 @@ function isPresentString(value) {
   return typeof value === "string" && value.trim().length > 0;
 }
 
-function normalizeTools(value) {
+function normalizeNameList(value) {
   if (value === undefined) return [];
   if (!Array.isArray(value)) return undefined;
   if (!value.every(isPresentString)) return undefined;
@@ -196,9 +197,22 @@ export function validateRoleMarkdown(
     }
   }
 
-  const tools = normalizeTools(parsed.frontmatter.tools);
+  const tools = normalizeNameList(parsed.frontmatter.tools);
   if (parsed.frontmatter.tools !== undefined && tools === undefined) {
     addInvalid('frontmatter field "tools" must be a list of tool names', "tools");
+  }
+
+  const skills = normalizeNameList(parsed.frontmatter.skills);
+  if (
+    skills === undefined ||
+    skills.some((name) =>
+      !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name) || name.length > 64
+    )
+  ) {
+    addInvalid(
+      'frontmatter field "skills" must be a list of skill names (lowercase letters, numbers, single hyphens; at most 64 characters)',
+      "skills",
+    );
   }
 
   if (
@@ -247,6 +261,7 @@ export function validateRoleMarkdown(
       ? parsed.frontmatter.thinking.trim()
       : undefined,
     tools: tools ?? [],
+    skills: [...new Set(skills ?? [])],
     coordCommitter: isPresentString(parsed.frontmatter.coordCommitter)
       ? parsed.frontmatter.coordCommitter.trim()
       : undefined,

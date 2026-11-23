@@ -14,6 +14,7 @@ import {
   resolveActiveRoleState,
 } from "../lib/role-loader.mjs";
 import { formatRoleWarning } from "../lib/role-schema.mjs";
+import { formatRoleSkillsPrompt, resolveRoleSkills } from "../lib/role-skills.mjs";
 
 const extensionDir = dirname(fileURLToPath(import.meta.url));
 const packageRoot = join(extensionDir, "..");
@@ -673,6 +674,7 @@ export default function roleManager(pi: ExtensionAPI) {
 
   let roleRegistry = loadRoleRegistry([]);
   let warnedMissingActiveRoles = new Set<string>();
+  const warnedRoleSkills = new Set<string>();
   let activeRoleOriginalSettings: RuntimeSettingsSnapshot | undefined;
   let originalCoordRoleValue: string | undefined;
   let originalCoordRoleCaptured = false;
@@ -685,6 +687,7 @@ export default function roleManager(pi: ExtensionAPI) {
       });
       roleRegistry = loadRoleRegistry(sources);
       warnedMissingActiveRoles = new Set<string>();
+      warnedRoleSkills.clear();
 
       for (const warning of roleRegistry.warnings) {
         notifyWarning(ctx, formatRoleWarning(warning));
@@ -1022,6 +1025,7 @@ export default function roleManager(pi: ExtensionAPI) {
       : snapshotRuntimeSettings(ctx);
 
     activeRoleOriginalSettings = previousSettings;
+    warnedRoleSkills.clear();
     persistRoleState(role.name, previousSettings, {
       activatedAt: new Date().toISOString(),
       ...extraState,
@@ -1039,6 +1043,7 @@ export default function roleManager(pi: ExtensionAPI) {
       ? state.previousSettings ?? activeRoleOriginalSettings
       : activeRoleOriginalSettings;
 
+    warnedRoleSkills.clear();
     persistRoleState(null, previousSettings, { clearedAt: new Date().toISOString() });
     activeRoleOriginalSettings = undefined;
     restoreOriginalCoordRole();
@@ -1227,9 +1232,18 @@ export default function roleManager(pi: ExtensionAPI) {
       return;
     }
 
+    const selection = resolveRoleSkills(activeRole, event.systemPromptOptions?.skills);
+    for (const warning of selection.warnings) {
+      if (!warnedRoleSkills.has(warning)) {
+        warnedRoleSkills.add(warning);
+        notifyWarning(ctx, warning);
+      }
+    }
+
     return {
       systemPrompt:
-        event.systemPrompt + "\n\n" + formatActiveRoleSystemPrompt(activeRole),
+        event.systemPrompt + "\n\n" + formatActiveRoleSystemPrompt(activeRole) +
+        formatRoleSkillsPrompt(selection.skills),
     };
   });
 }
