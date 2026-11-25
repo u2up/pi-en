@@ -3,12 +3,57 @@ set -euo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 repo_root="$(cd "$script_dir/.." 2>/dev/null && pwd -P || printf '%s' "$script_dir")"
+selected_agent="${PIEN_AGENT:-pi}"
+
+validate_agent() {
+  case "$selected_agent" in
+    pi|codex) ;;
+    *) echo "pien: unknown agent: $selected_agent (expected pi or codex)" >&2; exit 2 ;;
+  esac
+}
+
+# Consume only leading wrapper options. Never interpret a prompt or arguments
+# following -- as pien options.
+parse_agent_options() {
+  agent_args=()
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --agent)
+        [ "$#" -ge 2 ] && [ -n "$2" ] || {
+          echo "pien: --agent requires a value" >&2; exit 2;
+        }
+        selected_agent="$2"
+        validate_agent
+        shift 2
+        ;;
+      --agent=*) selected_agent="${1#*=}"; validate_agent; shift ;;
+      --runtime|--flake|--devshell)
+        agent_args+=("$1")
+        shift
+        if [ "$#" -gt 0 ]; then agent_args+=("$1"); shift; fi
+        ;;
+      --runtime=*|--flake=*|--devshell=*|--raw)
+        agent_args+=("$1"); shift ;;
+      *) agent_args+=("$@"); break ;;
+    esac
+  done
+}
+
+launch_agent() {
+  parse_agent_options "$@"
+  validate_agent
+  case "$selected_agent" in
+    pi) exec_command pi-en "${agent_args[@]}" ;;
+    codex) echo "pien: launching is not supported for agent 'codex' yet." >&2; exit 2 ;;
+  esac
+}
 
 usage() {
   cat <<'USAGE'
 pien - pi-en command namespace
 
 Usage:
+  pien [--agent pi|codex] [command or prompt...]
   pien [launcher options] [pi args...]
   pien [launcher options] -- [pi args...]
   pien run [launcher options] [pi args...]
@@ -57,6 +102,9 @@ launcher options are passed to pi-en or pi-en-shell. For raw mode, put
 launcher options before --raw (for example, 'pien --runtime host --raw -- ...');
 the 'pien raw' namespace remains a thin 'pi-en --raw' dispatcher. Coordination,
 recipe, install, update, uninstall, and sandbox commands have separate option sets.
+
+Agent selection: --agent wins over PIEN_AGENT, which defaults to pi.
+Coordination commands are independent of agent selection.
 
 Use 'pien -- ...' to pass a first Pi argument that would otherwise be
 parsed as a pien subcommand.
@@ -717,11 +765,23 @@ unknown() {
   exit 2
 }
 
+# Global agent selectors may precede any command. Other options retain their
+# existing command-specific interpretation.
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --agent)
+      [ "$#" -ge 2 ] && [ -n "$2" ] || { echo "pien: --agent requires a value" >&2; exit 2; }
+      selected_agent="$2"; validate_agent; shift 2 ;;
+    --agent=*) selected_agent="${1#*=}"; validate_agent; shift ;;
+    *) break ;;
+  esac
+done
+
 if [ "$#" -eq 0 ]; then
   if [ "${PI_EN_INSIDE_SANDBOX:-0}" = "1" ]; then
     sandbox_outer_only run
   fi
-  exec_command pi-en
+  launch_agent
 fi
 
 case "${1:-}" in
@@ -741,7 +801,7 @@ case "${1:-}" in
     if [ "${PI_EN_INSIDE_SANDBOX:-0}" = "1" ]; then
       sandbox_outer_only "$@"
     fi
-    exec_command pi-en "$@"
+    launch_agent "$@"
     ;;
   help)
     shift
@@ -753,14 +813,18 @@ case "${1:-}" in
       sandbox_outer_only "$@"
     fi
     shift
-    exec_command pi-en "$@"
+    validate_agent
+    case "$selected_agent" in
+      pi) exec_command pi-en "$@" ;;
+      codex) launch_agent -- "$@" ;;
+    esac
     ;;
   run)
     shift
     if [ "${PI_EN_INSIDE_SANDBOX:-0}" = "1" ]; then
       sandbox_outer_only run "$@"
     fi
-    exec_command pi-en "$@"
+    launch_agent "$@"
     ;;
   raw)
     shift
@@ -916,6 +980,6 @@ case "${1:-}" in
     if [ "${PI_EN_INSIDE_SANDBOX:-0}" = "1" ]; then
       sandbox_outer_only "$@"
     fi
-    exec_command pi-en "$@"
+    launch_agent "$@"
     ;;
 esac
