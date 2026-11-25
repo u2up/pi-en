@@ -4,6 +4,7 @@ set -euo pipefail
 command_names=(
   pien
   pi-en
+  pi-en-codex
   pi-en-shell
   pi-en-bwrap
   pi-en-bootstrap-coordination
@@ -70,7 +71,7 @@ Usage:
 
 Options:
   --prefix PREFIX      Install prefix; default: $PREFIX or ~/.local
-  --check-deps         Check host tools before installing
+  --check-deps         Check installation and core coordination tools
   --url URL            Git repository URL or local path to install from; used
                        with --ref and resolved before local payload discovery
   --ref REF            With --url, check out a branch, tag, or COMMIT@BRANCH.
@@ -248,14 +249,16 @@ find_unpacked_source_root() {
 
 check_host_dependencies() {
   local missing=0 dep
-  for dep in bash bwrap git jq node pi env realpath sed grep awk find sort mkdir cp rm chmod ln dirname basename mktemp tar; do
+  # Installing shared coordination must not require an agent or its runtime.
+  # Launch adapters and optional generators check their own dependencies.
+  for dep in bash git env realpath sed grep awk find sort mkdir cp rm chmod ln dirname basename mktemp tar date cut tr head tail wc diff; do
     if ! command -v "$dep" >/dev/null 2>&1; then
       echo "pi-en-install-non-nix: missing host dependency: $dep" >&2
       missing=1
     fi
   done
   if [ "$missing" = "1" ]; then
-    echo "pi-en-install-non-nix: install the missing host tools, or use the Nix runtime for pinned tools." >&2
+    echo "pi-en-install-non-nix: install the missing installation/coordination tools." >&2
     return 127
   fi
 }
@@ -672,6 +675,7 @@ chmod +x "$share_dir/scripts"/pi-en-coord-* \
   "$share_dir/scripts/pi-en-bootstrap-coordination" \
   "$share_dir/scripts/pi-en-bwrap" \
   "$share_dir/scripts/pi-en-launcher" \
+  "$share_dir/scripts/pi-en-codex" \
   "$share_dir/scripts/pien" \
   "$share_dir/scripts/pi-en-serial-roles" \
   "$share_dir/scripts/pi-en-install-non-nix"

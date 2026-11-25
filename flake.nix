@@ -123,9 +123,15 @@
 
       mkPien = pkgs: { includeCoordinationHelpers ? true }:
         let
+          codexAdapter = pkgs.writeShellScriptBin "pi-en-codex" ''
+            export PI_EN_COORD_TEMPLATE_DIR="''${PI_EN_COORD_TEMPLATE_DIR:-${./pi-skill-templates/agent-coordination}}"
+            export PI_EN_ROLE_MANAGER_PACKAGE="''${PI_EN_ROLE_MANAGER_PACKAGE:-${./role-manager}}"
+            exec ${pkgs.bash}/bin/bash ${./scripts/pi-en-codex} "$@"
+          '';
           coordinationCommands = if includeCoordinationHelpers then builtins.attrValues (mkAgentCoordCommands pkgs) else [ ];
           installCommands = builtins.attrValues (mkInstallNonNixCommands pkgs);
           runtimePath = pkgs.lib.makeBinPath ((mkRuntime pkgs) ++ [
+            codexAdapter
             (mkPiEn pkgs)
             (mkPiEnShell pkgs)
             (mkPiBwrap pkgs)

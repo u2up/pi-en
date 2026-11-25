@@ -11,7 +11,9 @@ fi
 project_root="$(git rev-parse --show-toplevel 2>/dev/null || pwd -P)"
 cd "$project_root"
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
-export PATH="$script_dir:$PATH"
+if [ -x "$script_dir/pien" ]; then
+  export PATH="$script_dir:$PATH"
+fi
 coord_dir="${PI_EN_COORD_DIR:-$project_root/.pi-en/coordination}"
 case "$coord_dir" in
   /*) ;;

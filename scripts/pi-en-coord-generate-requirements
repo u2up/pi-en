@@ -104,6 +104,11 @@ if [ "${#requirements_dirs[@]}" -eq 0 ]; then
   exit 1
 fi
 
+if ! command -v node >/dev/null 2>&1; then
+  echo "pien: requirements generation requires node on PATH." >&2
+  exit 127
+fi
+
 tmp="$(mktemp)"
 cleanup() { rm -f "$tmp"; }
 trap cleanup EXIT
