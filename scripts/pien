@@ -44,7 +44,7 @@ launch_agent() {
   validate_agent
   case "$selected_agent" in
     pi) exec_command pi-en "${agent_args[@]}" ;;
-    codex) echo "pien: launching is not supported for agent 'codex' yet." >&2; exit 2 ;;
+    codex) exec_command pi-en-codex "${agent_args[@]}" ;;
   esac
 }
 
