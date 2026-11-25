@@ -175,6 +175,55 @@ No Nix installation is required for these workflows. Existing Nix packaging is
 preserved; shipping the Codex adapter in a package does not add Codex support
 for `--runtime nix`.
 
+### Verify the native Codex launch paths
+
+Run this from the pi-en source checkout in an **outer terminal** with an
+installed, authenticated Codex CLI, Git, and Nix (with flakes enabled). Use
+Codex's normal native permissions; approve only the commands needed to
+inspect and synchronize the disposable fixture below.
+Use a fresh terminal without coordination overrides or another `pien` on
+`PATH`, so the packaged launch has to expose its own dispatcher to Codex.
+
+```bash
+(
+  set -eu
+  source_root="$PWD"
+  codex --version
+  fixture="$(mktemp -d)"
+  trap 'rm -rf -- "$fixture"' EXIT
+  git init -q "$fixture/project"
+  cd "$fixture/project"
+  git config user.name 'Codex smoke tester'
+  git config user.email 'codex-smoke@example.invalid'
+  "$source_root/pien" coord init --root "$fixture/remotes" \
+    --project codex-smoke --repo-id codex-smoke
+  coord="$PWD/.pi-en/coordination"
+  before="$(git -C "$coord" rev-parse HEAD)"
+  mkdir nested
+  cd nested
+  export PI_EN_COORD_AGENT_ID=codex-smoke-tester PI_EN_COORD_ROLE=tester
+  prompt='Follow the supplied coordination guidance. Run pien coord pull, then
+read the coordination rules and run pien coord status --all-repos. Report
+which rules, skill, and role guidance were supplied, your working directory,
+the worker identity and role, and the status command result. Do not claim
+items, edit files, commit, or push.'
+  "$source_root/pien" --agent codex run "$prompt"
+  test "$(git -C "$coord" rev-parse HEAD)" = "$before"
+  test -z "$(git -C "$coord" status --porcelain)"
+  nix run "${source_root}#pien" -- --agent codex run "$prompt"
+  test "$(git -C "$coord" rev-parse HEAD)" = "$before"
+  test -z "$(git -C "$coord" status --porcelain)"
+)
+```
+
+For each launch, check the Codex transcript: it should start at the fixture's
+Git root, point to the fixture's coordination rules and skill plus the tester
+role guidance, and successfully run the helpers against `codex-smoke` with the
+identity and role shown above. Record the CLI version, native permission mode,
+any approval needed, and the helper result for each launch. Do not record
+credentials. A stub or successful package build does not verify native
+startup, authentication, or permissions.
+
 ## 60-second example
 
 Assuming Linux, Git, and a configured host `pi` command are already available,
