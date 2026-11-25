@@ -12,6 +12,15 @@ validate_agent() {
   esac
 }
 
+require_capability() {
+  validate_agent
+  case "$selected_agent:$1" in
+    pi:*|codex:launch) return 0 ;;
+  esac
+  echo "pien: $1 is not supported for agent '$selected_agent'. Supported agents: pi." >&2
+  exit 2
+}
+
 # Consume only leading wrapper options. Never interpret a prompt or arguments
 # following -- as pien options.
 parse_agent_options() {
@@ -43,6 +52,17 @@ launch_agent() {
   parse_agent_options "$@"
   validate_agent
   export PIEN_AGENT="$selected_agent"
+  require_capability launch
+  if [ "$selected_agent" = "codex" ]; then
+    local arg
+    for arg in "${agent_args[@]}"; do
+      case "$arg" in
+        --runtime|--runtime=*|--flake|--flake=*|--devshell|--devshell=*) require_capability 'runtime selection' ;;
+        --raw) require_capability 'Pi raw mode' ;;
+        *) break ;;
+      esac
+    done
+  fi
   case "$selected_agent" in
     pi) exec_command pi-en "${agent_args[@]}" ;;
     codex) exec_command pi-en-codex "${agent_args[@]}" ;;
@@ -121,6 +141,11 @@ version_output() {
 }
 
 diagnostics_output() {
+  validate_agent
+  printf 'PIEN_AGENT=%s\n' "$selected_agent"
+  if [ "$selected_agent" = "codex" ]; then
+    printf 'agent_runtime=host-native\nunsupported=runtime-selection,sandbox,shell,serial-roles,pi-raw-mode\n'
+  fi
   printf 'PI_EN_INSIDE_SANDBOX=%s\n' "${PI_EN_INSIDE_SANDBOX:-0}"
   printf 'PI_EN_COORD_DIR=%s\n' "${PI_EN_COORD_DIR:-}"
   printf 'PI_EN_COORD_REMOTE=%s\n' "${PI_EN_COORD_REMOTE:-}"
@@ -734,7 +759,13 @@ help_dispatch() {
         *) unknown help completion "$1" ;;
       esac
       ;;
-    run) run_command_help pi-en ;;
+    run)
+      validate_agent
+      case "$selected_agent" in
+        pi) run_command_help pi-en ;;
+        codex) run_path_command_help codex ;;
+      esac
+      ;;
     raw) run_command_help pi-en ;;
     behavior) run_command_help pi-en-behavior ;;
     shell) run_command_help pi-en-shell ;;
@@ -829,6 +860,9 @@ case "${1:-}" in
     ;;
   raw)
     shift
+    parse_agent_options "$@"
+    set -- "${agent_args[@]}"
+    require_capability 'Pi raw mode'
     if [ "${PI_EN_INSIDE_SANDBOX:-0}" = "1" ]; then
       sandbox_outer_only raw "$@"
     fi
@@ -836,16 +870,22 @@ case "${1:-}" in
     ;;
   shell)
     shift
+    parse_agent_options "$@"
+    set -- "${agent_args[@]}"
+    require_capability shell
     if [ "${PI_EN_INSIDE_SANDBOX:-0}" = "1" ]; then
       sandbox_outer_only shell "$@"
     fi
     exec_command pi-en-shell "$@"
     ;;
   sandbox)
-    if [ "${PI_EN_INSIDE_SANDBOX:-0}" = "1" ]; then
-      sandbox_outer_only sandbox "${@:2}"
-    fi
     shift
+    parse_agent_options "$@"
+    set -- "${agent_args[@]}"
+    require_capability sandbox
+    if [ "${PI_EN_INSIDE_SANDBOX:-0}" = "1" ]; then
+      sandbox_outer_only sandbox "$@"
+    fi
     case "${1:-}" in
       -h|--help) run_command_help pi-en-bwrap; exit 0 ;;
       shell)
@@ -896,6 +936,9 @@ case "${1:-}" in
       ""|-h|--help) roles_help; exit 0 ;;
       serial)
         shift
+        parse_agent_options "$@"
+        set -- "${agent_args[@]}"
+        require_capability 'serial role automation'
         if [ "${PI_EN_INSIDE_SANDBOX:-0}" = "1" ]; then
           case "${1:-}" in
             -h|--help) run_command_help pi-en-serial-roles; exit 0 ;;
