@@ -81,6 +81,27 @@ assert_file "$local_prefix/share/pi-en/install-origin"
 grep -qx 'source=archive' "$local_prefix/share/pi-en/install-origin"
 grep -qx "artifact_url=file://$archive" "$local_prefix/share/pi-en/install-origin"
 
+# Model a pre-Codex payload without depending on repository history.
+codex_wrapper="$local_prefix/bin/pi-en-codex"
+codex_adapter="$local_prefix/share/pi-en/scripts/pi-en-codex"
+local_manifest="$local_prefix/share/pi-en/install-manifest"
+assert_file "$codex_wrapper"
+assert_file "$codex_adapter"
+grep -Fxq "$codex_wrapper" "$local_manifest"
+grep -Fxq "$codex_adapter" "$local_manifest"
+rm "$archive_root/scripts/pi-en-codex"
+pre_codex_archive="$workdir/pi-en-pre-codex.tar.gz"
+tar -czf "$pre_codex_archive" -C "$workdir/archive-root" pi-en-main
+PI_EN_INSIDE_SANDBOX=0 "$local_prefix/bin/pien" update --artifact-url "file://$pre_codex_archive"
+"$local_prefix/bin/pien" coord status --help >/dev/null
+grep -Fxq "artifact_url=file://$pre_codex_archive" "$local_prefix/share/pi-en/install-origin"
+for path in "$codex_wrapper" "$codex_adapter"; do
+  if [ -e "$path" ] || [ -L "$path" ] || grep -Fxq "$path" "$local_manifest"; then
+    echo "stale Codex path survived downgrade: $path" >&2
+    exit 1
+  fi
+done
+
 remote_script_dir="$workdir/remote-script"
 mkdir -p "$remote_script_dir"
 cp "$repo_root/scripts/pi-en-install-non-nix" "$remote_script_dir/pi-en-install-non-nix"
@@ -222,6 +243,10 @@ rm -rf "$remote_script_dir" "$archive" "$archive_root"
 }
 [ ! -e "$remote_prefix/bin/pi-en" ] || {
   echo "pi-en wrapper survived uninstall" >&2
+  exit 1
+}
+[ ! -e "$remote_prefix/bin/pi-en-codex" ] || {
+  echo "pi-en-codex wrapper survived uninstall" >&2
   exit 1
 }
 [ ! -e "$remote_prefix/share/pi-en/install-origin" ] || {

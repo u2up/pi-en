@@ -4,7 +4,6 @@ set -euo pipefail
 command_names=(
   pien
   pi-en
-  pi-en-codex
   pi-en-shell
   pi-en-bwrap
   pi-en-bootstrap-coordination
@@ -675,10 +674,19 @@ chmod +x "$share_dir/scripts"/pi-en-coord-* \
   "$share_dir/scripts/pi-en-bootstrap-coordination" \
   "$share_dir/scripts/pi-en-bwrap" \
   "$share_dir/scripts/pi-en-launcher" \
-  "$share_dir/scripts/pi-en-codex" \
   "$share_dir/scripts/pien" \
   "$share_dir/scripts/pi-en-serial-roles" \
   "$share_dir/scripts/pi-en-install-non-nix"
+
+# Pinned older payloads may predate the Codex adapter. Only remove a
+# wrapper the previous install owned; leave unrelated commands alone.
+if [ -f "$share_dir/scripts/pi-en-codex" ]; then
+  chmod +x "$share_dir/scripts/pi-en-codex"
+  command_names+=(pi-en-codex)
+elif [ -f "$manifest" ] && grep -Fxq "$bin_dir/pi-en-codex" "$manifest"; then
+  rm -f "$bin_dir/pi-en-codex"
+fi
+
 /usr/bin/env bash "$share_dir/scripts/pien" completion bash > "$completion_dir/pien"
 
 for name in "${command_names[@]}"; do
