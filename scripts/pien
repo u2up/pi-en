@@ -42,6 +42,7 @@ parse_agent_options() {
 launch_agent() {
   parse_agent_options "$@"
   validate_agent
+  export PIEN_AGENT="$selected_agent"
   case "$selected_agent" in
     pi) exec_command pi-en "${agent_args[@]}" ;;
     codex) exec_command pi-en-codex "${agent_args[@]}" ;;

@@ -10,7 +10,7 @@ coordination repository, when asked to find, claim, or update work, or before
 making changes that affect shared agent state. Pi-en coordination is attached
 at the project-local `.pi-en/coordination` working clone by default. External
 coordination working clones are not part of the automatic Pi-en workflow. A
-coordination domain may span multiple implementation repositories, but each pi
+coordination domain may span multiple implementation repositories, but each agent
 session works in one implementation repository.
 
 ## Coordination repository

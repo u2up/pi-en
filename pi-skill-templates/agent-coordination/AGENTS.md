@@ -1,13 +1,13 @@
 # Agent Coordination Rules
 
 This repository is the authoritative coordination state for its coordination domain.
-A domain can cover one or more implementation repositories, but each pi session
+A domain can cover one or more implementation repositories, but each agent session
 works in one implementation repository. Issue items belong to exactly one
 registered repository namespace by path.
 
 ## Required rules
 
-When Pi is launched through Pi-en and coordination helpers are available,
+When coordination helpers are available to a human, Pi, or Codex,
 prefer the `pien coord ...` namespace, or the matching `pi-en-coord-*` helper,
 over hand-editing item lifecycle state, repo registry structure, lint checks,
 or generated coordination outputs. Use direct edits only for content the helpers

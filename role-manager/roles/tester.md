@@ -50,5 +50,5 @@ When using coordination, pull/rebase before changing items, work from
 developer-centric `done` items, record reproduction steps and exact test
 results, set `verified: true` only when verification passes, and move failures
 back to developer work with evidence. Do not weaken unrelated previously
-passing tests to make a new done item pass. Use `pi/tester` as the coordination
-actor when role-aware helpers are available.
+passing tests to make a new done item pass. Use role `tester` for coordination
+actor metadata when role-aware helpers are available.
