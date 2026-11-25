@@ -4,8 +4,8 @@ This file is generated from active requirement items and `designs/*.md`.
 
 ## Summary
 
-- Requirements: 183
-- Covered by design: 182
+- Requirements: 186
+- Covered by design: 185
 - Not covered by design: 1
 
 ## Coverage by requirement
@@ -33,6 +33,7 @@ This file is generated from active requirement items and `designs/*.md`.
 | UC-014 | PIEN-FRQ-20260612-210000-014 | designs/launcher-layering.md |
 | CRQ-015 | PIEN-CRQ-20260711-092100-001 | designs/pien-command-namespace.md |
 | UC-015 | PIEN-FRQ-20260612-210000-015 | designs/bubblewrap-sandbox.md |
+| CRQ-016 | PIEN-CRQ-20261125-192006-001 | designs/pien-command-namespace.md |
 | UC-016 | PIEN-FRQ-20260612-210000-016 | designs/launcher-layering.md |
 | UC-017 | PIEN-FRQ-20260612-210000-017 | designs/nix-runtime.md |
 | UC-018 | PIEN-FRQ-20260612-210000-018 | designs/nix-runtime.md |
@@ -45,6 +46,7 @@ This file is generated from active requirement items and `designs/*.md`.
 | UC-024 | PIEN-FRQ-20260615-175835-001 | designs/serial-role-automation.md |
 | FLAKE-002 | PIEN-FRQ-20260612-210000-025 | designs/nix-runtime.md |
 | UC-025 | PIEN-FRQ-20260701-110508-001 | designs/host-runtime.md |
+| UC-026 | PIEN-FRQ-20261125-192001-001 | designs/agent-coordination.md |
 | FLAKE-003 | PIEN-FRQ-20260612-210000-026 | designs/nix-runtime.md |
 | FLAKE-004 | PIEN-FRQ-20260612-210000-027 | designs/nix-runtime.md |
 | FLAKE-005 | PIEN-FRQ-20260612-210000-028 | designs/nix-runtime.md |
@@ -93,6 +95,7 @@ This file is generated from active requirement items and `designs/*.md`.
 | CMD-027 | PIEN-FRQ-20260720-091901-001 | designs/nix-runtime.md |
 | BHV-005 | PIEN-FRQ-20261025-054332-001 | designs/behavior-specifications.md |
 | CMD-028 | PIEN-FRQ-20260725-125507-001 | designs/pien-command-namespace.md |
+| CMD-029 | PIEN-FRQ-20261125-192003-001 | designs/pien-command-namespace.md |
 | BHV-006 | PIEN-FRQ-20261025-072024-001 | designs/behavior-specifications.md |
 | PATH-004 | PIEN-FRQ-20260612-210000-051 | designs/bubblewrap-sandbox.md |
 | PATH-005 | PIEN-FRQ-20260612-210000-052 | designs/bubblewrap-sandbox.md |

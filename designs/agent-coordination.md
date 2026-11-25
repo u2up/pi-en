@@ -6,14 +6,16 @@ Git-backed project coordination repositories.
 The goal is to make multi-agent coordination for a selected project easy to
 establish while keeping synchronization plain, inspectable, and
 tool-independent: Git plus YAML item files with Markdown message bodies. This
-layer does not change the core Pi-en invariant: one run operates on one
-selected project root mounted at `/workspace` inside the sandbox.
+layer does not change Pi's sandbox: each Pi run operates on one selected
+project root mounted at `/workspace`. A host-native Codex session works
+from the implementation Git root without that mount.
 
 ## Covers
 
 | Requirement | Coordination item |
 |-------------|-------------------|
 | UC-023 | PIEN-FRQ-20260612-210000-023 |
+| UC-026 | PIEN-FRQ-20261125-192001-001 |
 | CMD-009 | PIEN-FRQ-20260612-210000-040 |
 | CMD-010 | PIEN-FRQ-20260612-210000-041 |
 | CMD-011 | PIEN-FRQ-20260612-210000-042 |
@@ -63,6 +65,16 @@ optional infrastructure and conventions:
 
 The coordination repositories themselves should remain normal Git repositories containing plain text: YAML coordination items, Markdown message bodies, and small metadata files.
 
+Codex is the first non-Pi agent enabled for this layer only. Humans, Pi,
+and Codex use the same `pien coord` helpers, attachment, checkout, issue
+namespaces, and Git lifecycle. Core installation and coordination do not
+need an agent, Bubblewrap, or Nix. Agent selection does not change worker
+identity or role metadata. The Codex adapter points to project-owned rules,
+skills, and optional role guidance before bundled defaults. Startup does
+not mutate or synchronize coordination state. See the
+[command namespace design](pien-command-namespace.md) for the launch and
+permissions boundary.
+
 ## 3. Coordination domains
 
 Use this rule:
@@ -72,8 +84,8 @@ one bare coordination repo == one coordination domain
 ```
 
 A coordination domain may span multiple implementation repositories. Each
-Pi-en invocation still selects exactly one implementation project root for
-`/workspace`, and each issue belongs to exactly one repo namespace by path. If
+agent session still works in one implementation repository, and each issue
+belongs to exactly one repo namespace by path. If
 projects are unrelated and should not share requirements, decisions, or domain
 notes, use separate bare coordination repositories.
 

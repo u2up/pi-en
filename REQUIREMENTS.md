@@ -292,6 +292,24 @@ Acceptance criteria:
 - Bubblewrap sandboxing, isolated HOME, filtered environment, and the
   `/workspace` project mount remain the default in both runtime modes.
 
+#### UC-026 — Coordinate from Codex without the Pi runtime
+
+Codex, Pi, and human users must be able to use the same `pien coord`
+helpers with the existing `.pi-en-coordination.yaml` attachment and
+project-local `.pi-en/coordination` checkout. Agent selection must not
+change repo scoping, ownership, lifecycle, Git synchronization, or the
+`PI_EN_COORD_AGENT_ID` and `PI_EN_COORD_ROLE` metadata contracts. Core
+coordination must be installable and usable without either coding agent,
+Bubblewrap, or Nix; optional commands can require their own dependencies.
+
+When coordination is attached, the Codex adapter must direct the worker
+to the applicable coordination rules and skill. Project-owned guidance
+takes precedence over bundled guidance. If `PI_EN_COORD_ROLE` is set,
+the adapter must direct Codex to the selected role's Markdown guidance,
+preferring the project role file. Unknown or invalid roles must fail
+before launch. Starting Codex must not itself mutate or synchronize
+coordination state. Guidance does not grant filesystem or Git access.
+
 ### 3.2 Flake and package requirements
 
 #### FLAKE-001 Inputs
@@ -483,16 +501,17 @@ manifest/uninstall command.
 Installed support files must include the coordination helper library,
 coordination templates, and role-manager package data needed by:
 
-- `pi-en`, `pi-en-shell`, and `pi-en-bwrap`;
+- `pien`, `pi-en`, `pi-en-codex`, `pi-en-shell`, and `pi-en-bwrap`;
 - `pi-en-bootstrap-coordination`;
 - `pi-en-coord-*` helper commands;
 - `pi-en-serial-roles`.
 
-The non-Nix installer may rely on host-provided runtime tools such as Bash,
-Bubblewrap, Git, jq, ripgrep, fd, Node, and the host `pi` command. It must
-not describe those tools as pinned or reproducible by pi-en. User-facing
-output and documentation must clearly state that Nix remains the
-reproducible pinned runtime while the non-Nix install uses host tools.
+The installer and `--check-deps` must require only installation and core
+coordination tools, such as Bash and Git, not Pi, Codex, Bubblewrap, Node,
+or jq. Launchers and optional commands check their own dependencies;
+requirements and requirements coverage generation need Node. User-facing
+output and documentation must distinguish the non-Nix install's unpinned
+host tools from the reproducible Nix runtime for Pi.
 
 Acceptance criteria:
 
@@ -1194,9 +1213,11 @@ current command surface without changing existing `.pi-en/` operational
 state paths or `PI_EN_*` environment variables. Lower-level behavior-source
 commands must use the `pi-en-*` names required by CMD-026.
 
-`pien` without a subcommand must behave like the current default `pi-en`
-launcher, and `pien run` must be an explicit alias for the same behavior.
-The namespace must expose these leaf commands:
+When Pi is selected (the default), `pien` without a subcommand must
+behave like the default `pi-en` launcher, and `pien run` must be an
+explicit alias for the same behavior. CMD-029 defines agent selection
+and capability errors. The namespace must expose these leaf commands;
+Pi-specific entries are not required for other agents:
 
 - `pien raw -- [pi args...]` for current `pi-en --raw -- [pi args...]`;
 - `pien shell [shell args...]` for current `pi-en-shell`;
@@ -1224,11 +1245,16 @@ outputs.
 #### CMD-024 `pien` behavioral parity
 
 Each `pien` replacement command must preserve the parameter handling and
-behavior of the renamed `pi-en-*` low-level command it dispatches to after
-the new subcommand path is consumed. Parity includes accepted options,
-positional arguments, argument
-ordering, exit status, stdout/stderr behavior, working-directory behavior,
-environment-variable handling, support-file resolution, and help behavior.
+behavior of its mapped `pi-en-*` low-level command after consuming the
+wrapper's subcommand path and any applicable agent selector. Parity
+includes accepted options, positional arguments, argument ordering, exit
+status, stdout/stderr behavior, working-directory behavior, environment
+handling, support-file resolution, and help behavior.
+
+This preserves existing Pi dispatch when Pi is selected and existing
+helper dispatch for agent-independent commands such as `pien coord`.
+It does not require Codex to implement Pi-specific capabilities. Codex
+selection and unavailability errors are governed by CMD-029.
 
 The implementation should remain a thin dispatcher rather than a rewrite of
 launcher, sandbox, coordination, role-automation, or installer behavior. Leaf
@@ -1440,6 +1466,23 @@ the sandbox layer, not by guessing from paths. The marker lets the canonical
 `pien` namespace apply a safe allow/block policy while preserving current
 behavior in outer terminals, Nix devshells, direct checkouts, and profile or
 non-Nix installs.
+
+#### CMD-029 — Select an agent and reject unavailable commands
+
+`pien` must accept a leading `--agent pi|codex` (also `--agent=...`),
+including immediately after `run`. Explicit selection takes precedence
+over `PIEN_AGENT`; Pi is the default. A wrapper `--` ends wrapper parsing
+so native arguments can be forwarded. Selecting an agent must not change
+the behavior of standalone `pien coord` or `pien behavior` commands.
+
+Codex selection supports direct launch, not Pi runtime selection
+(`--runtime`, `--flake`, `--devshell`), `shell`, `sandbox`, `raw` or
+`--raw`, or serial roles. Requests for an unavailable capability must
+name the capability and selected agent in an error and exit 2 before
+launching a worker or changing coordination state. Invalid agent
+selections also exit 2, and a missing Codex executable exits 127.
+Never fall back to another agent. Help and diagnostics must disclose the
+Codex capability limits. Existing in-Pi launch restrictions still apply.
 
 #### BHV-006 — Logical behavior grouping and catalog discovery
 
@@ -2484,9 +2527,11 @@ separate clones or worktrees and explicit coordination leases where needed.
 
 #### CRQ-014 Host runtime disclosure boundary
 
-Host runtime mode trades reproducible Nix-pinned tools for lower startup
-friction. Documentation and diagnostics must not describe host runtime as
-reproducible or version-pinned by pi-en.
+Pi's host runtime mode trades reproducible Nix-pinned tools for lower
+startup friction without removing Pi's Bubblewrap sandbox. This mode is
+distinct from direct Codex launch (CRQ-016). Documentation and diagnostics
+must not describe Pi's host runtime as reproducible or version-pinned by
+pi-en.
 
 The product messaging must distinguish three properties:
 
@@ -2515,6 +2560,21 @@ migration decision.
 Documentation for the new command namespace must continue to describe
 `.pi-en/` and `PI_EN_*` names accurately where they are the actual storage
 paths or configuration interfaces.
+
+#### CRQ-016 — Delegate Codex execution controls to Codex
+
+For coordination enablement, `pien` must launch the installed Codex CLI
+directly from the detected implementation Git root, or the current
+directory outside Git. Use Codex's native authentication and permissions,
+not the Pi Bubblewrap launcher or Pi runtime. Document that Codex does
+not inherit Pi-en's sandbox, isolated HOME, filtered environment, or
+host-secret isolation guarantees. Do not claim equivalent security.
+Existing Pi defaults and guarantees remain unchanged.
+
+Codex guidance must be invocation-local and must not persist settings
+or configure permissions. Disclose that the `developer_instructions`
+override replaces the configured value for that invocation and can be
+superseded by a later native override.
 
 #### CRQ-001 — One coordination domain is one bare Git repository
 
@@ -2563,7 +2623,11 @@ Coordination behavior becomes mandatory only when a requirement in this document
 - Requirement kind: security boundary
 - Related workflows: UC-004, UC-013, UC-022
 
-Git credential stores, SSH keys, signing keys, cloud credentials, Docker sockets, and the host home directory must not be mounted or imported by default.
+The Pi-en Bubblewrap sandbox must not mount or import Git credential
+stores, SSH keys, signing keys, cloud credentials, Docker sockets, or
+the host home directory by default. This applies in both Pi runtime
+modes. Direct Codex launch does not use this sandbox and is governed by
+Codex's native permissions (CRQ-016); the Pi guarantee is unchanged.
 
 #### CRQ-007 — User-specific common Pi resources are external
 

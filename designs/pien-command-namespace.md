@@ -15,15 +15,37 @@ direct-checkout command documentation once the implementation lands.
 
 ## Command model
 
-`pien` owns naming, grouping, help, and shell completion. Lower-level
-`pi-en-*` commands continue to own behavior. The dispatcher should therefore
-resolve a subcommand path and then `exec` the matching low-level command with
-unchanged remaining arguments.
+`pien` owns naming, grouping, help, shell completion, and agent selection.
+Lower-level `pi-en-*` commands continue to own behavior. After consuming
+wrapper options, the dispatcher should `exec` the matching low-level command
+with unchanged remaining arguments.
 
-`pien` without a subcommand behaves like `pi-en` default startup. `pien run`
-is an explicit alias for the same behavior. The existing `pi-en` and
-`pi-en-shell` names are already in the `pi-en-*` family and remain valid
-low-level launchers.
+With Pi selected (the default), `pien` without a subcommand behaves like
+`pi-en` default startup. `pien run` is an explicit alias for launch. The
+existing `pi-en` and `pi-en-shell` remain Pi-specific low-level launchers.
+
+## Codex coordination enablement
+
+Use a leading `--agent codex` or `PIEN_AGENT=codex` to select Codex; an
+explicit flag wins. `pien run --agent codex` also works, and a wrapper `--`
+ends wrapper parsing. Selection does not affect `pien coord` or standalone
+`pien behavior`. This adds no Codex integration with BHVs, Bubblewrap, the
+reproducible Nix runtime, or serial role automation.
+
+The adapter executes the installed Codex CLI from the implementation Git
+root (or current directory outside Git). Authentication and execution
+permissions are Codex-native; there is no Pi-en sandbox, credential import,
+environment filtering, or claim of equivalent isolation. The adapter uses
+an invocation-local `developer_instructions` override to point Codex to
+coordination and Markdown role guidance. This replaces any configured
+value for that run and can be superseded by a later native override; it
+neither persists configuration nor enforces permissions.
+
+Pi-only runtime selection, raw, shell, sandbox, and serial roles fail for
+Codex with status 2 and a capability diagnostic before launch or coordination
+mutation. Invalid agent selection also returns 2. A missing Codex executable
+returns 127. There is no fallback to Pi. The existing in-Pi guard still blocks
+nested launches.
 
 ## Low-level hard-rename policy
 
@@ -62,10 +84,13 @@ with `pien coord`.
 
 ## Canonical command mapping
 
+The Pi launch and runtime rows below apply when Pi is selected.
+
 | Canonical command | Low-level behavior source |
 | --- | --- |
 | `pien [pi args...]` | `pi-en [pi args...]` |
 | `pien run [pi args...]` | `pi-en [pi args...]` |
+| `pien --agent codex [codex args...]` | `pi-en-codex [codex args...]` |
 | `pien raw -- [pi args...]` | `pi-en --raw -- [pi args...]` |
 | `pien shell [shell args...]` | `pi-en-shell [shell args...]` |
 | `pien sandbox [pi args...]` | `pi-en-bwrap [pi args...]` |
@@ -97,11 +122,12 @@ with `pien coord`.
 
 ## Behavioral parity rules
 
-After the hard rename, `pien` replacement commands must honor exactly the same
-parameters and behavior as the renamed low-level command after the `pien`
-subcommand path is consumed. This includes exit status, stdout/stderr behavior,
-working directory assumptions, environment variable handling, support-file
-resolution, and all existing options.
+For the existing Pi and agent-independent command mappings, `pien` preserves
+low-level parameters and behavior after consuming the subcommand path and
+any applicable agent selector. This includes exit status, stdout/stderr
+behavior, working directory assumptions, environment variable handling,
+support-file resolution, and all existing options. Parity does not require
+Codex to implement Pi's capabilities.
 
 The dispatcher must not reimplement coordination, sandbox, runtime-selection,
 or install behavior. It should select the low-level implementation and preserve
@@ -246,4 +272,6 @@ installed-prefix updater options used outside Nix shells.
 | CMD-025 | PIEN-FRQ-20260711-092100-003 |
 | CMD-026 | PIEN-FRQ-20260711-170000-001 |
 | CMD-028 | PIEN-FRQ-20260725-125507-001 |
+| CMD-029 | PIEN-FRQ-20261125-192003-001 |
 | CRQ-015 | PIEN-CRQ-20260711-092100-001 |
+| CRQ-016 | PIEN-CRQ-20261125-192006-001 |
