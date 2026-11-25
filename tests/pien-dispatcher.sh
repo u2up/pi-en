@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+unset PIEN_AGENT
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 tmp_dir="$(mktemp -d)"
@@ -38,7 +39,7 @@ make_stub() {
 make_stub_at "$tmp_dir/support/pi-en-update" pi-en-update-bundled
 
 for name in \
-  nix pi-en pi-en-shell pi-en-bwrap pi-en-behavior pi-en-bootstrap-coordination \
+  nix pi-en pi-en-codex pi-en-shell pi-en-bwrap pi-en-behavior pi-en-bootstrap-coordination \
   pi-en-coord-init pi-en-coord-clone pi-en-coord-status pi-en-coord-list \
   pi-en-coord-cat pi-en-coord-new pi-en-coord-claim pi-en-coord-done \
   pi-en-coord-review pi-en-coord-verify pi-en-coord-close pi-en-coord-pull \
@@ -66,6 +67,16 @@ run_case() {
 }
 
 run_case $'cmd=pi-en'
+run_case $'cmd=pi-en-codex' --agent codex
+PIEN_AGENT=codex run_case $'cmd=pi-en-codex'
+PIEN_AGENT=codex run_case $'cmd=pi-en' --agent pi
+run_case $'cmd=pi-en-codex\narg=inspect this issue' run --agent=codex 'inspect this issue'
+run_case $'cmd=pi-en-codex\narg=--agent\narg=pi' --agent codex -- --agent pi
+run_case $'cmd=pi-en-codex\narg=--help' --agent codex -- --help
+run_case $'cmd=pi-en-codex\narg=--\narg=--agent\narg=pi' --agent codex -- -- --agent pi
+run_case $'cmd=pi-en\narg=--agent\narg=codex' -- --agent codex
+PIEN_AGENT=codex run_case $'cmd=pi-en-coord-status' coord status
+PIEN_AGENT=codex run_case $'cmd=pi-en-behavior\narg=lint' behavior lint
 run_case $'cmd=pi-en\narg=--first' -- --first
 run_case $'cmd=pi-en\narg=--foo' run --foo
 run_case $'cmd=pi-en\narg=--raw\narg=--\narg=run' raw -- run
@@ -246,6 +257,13 @@ assert_completion coord c
 assert_completion rules coord r
 assert_completion upgrade coord rules u
 assert_completion generate coord requirements g
+assert_completion codex --agent c
+assert_completion pi run --agent p
+assert_completion --agent=codex --agent=co
+assert_completion status --agent codex coord st
+assert_completion status --agent=codex coord st
+assert_completion --agent run --a
+assert_no_completion codex -- --agent c
 assert_completion coverage coord requirements c
 assert_completion serial roles s
 assert_completion recipe r

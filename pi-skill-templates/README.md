@@ -43,3 +43,13 @@ are registered.
 Run `bash tests/role-manager-package.sh` after changes. It uses Pi's real resource
 loader to check source, standalone Nix-style, and non-Nix-style layouts, skill
 metadata, architect selection, and native package skill opt-out.
+
+## Codex coordination guidance
+
+The direct Codex adapter points the agent to the coordination checkout's
+`AGENTS.md` and project-owned agent-coordination skill, or the bundled skill
+when no project-owned copy exists. It does not load the Pi role-manager
+extension or change `.agents/skills` automatically. This explicit context is
+needed because launching at the implementation root does not automatically
+load instructions nested inside `.pi-en/coordination`. Existing coordination
+copies change only through the explicit rules-upgrade helper.

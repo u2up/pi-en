@@ -74,6 +74,107 @@ Most users start with one of two workflows:
 2. **Flake integration**: add `pi-en` as an input to a project's own flake so
    the team shares the same pinned runtime.
 
+## Shared Pi and Codex entry point
+
+`pien` selects Pi by default. Set `PIEN_AGENT` to change that default, or
+use `--agent` for one command. Explicit selection wins over the environment:
+
+```bash
+export PIEN_AGENT=codex
+pien "Inspect this repository"
+pien run "Review the assigned coordination issue"
+pien --agent pi "Continue with Pi"
+```
+
+Agent selection is supported before a subcommand or immediately after `run`.
+Wrapper options must precede the prompt and native agent options. Use `--`
+to forward the remaining arguments literally:
+
+```bash
+pien run --agent codex -- --model YOUR_MODEL "Inspect this repository"
+pien --agent codex -- --help
+```
+
+Codex launches directly on the host from the detected implementation Git root
+(or the current directory outside Git), using the installed `codex` command,
+its existing authentication, and its native permission settings. It does not
+enter Pi-en's Bubblewrap sandbox. Install and authenticate Codex separately.
+The low-level `pi-en`, `pi-en-shell`, and `pi-en-bwrap` commands retain their
+existing Pi-specific behavior; use `pien` for agent selection.
+
+| Feature | Pi | Codex |
+|---------|----|-------|
+| `pien coord ...` | Shared | Shared |
+| Agent launch | Existing Pi runtime | Direct host Codex |
+| `--runtime`, `--flake`, `--devshell` | Supported | Not supported |
+| `shell`, `sandbox`, `raw`, `--raw` | Supported | Not supported |
+| `roles serial` | Supported | Not supported |
+
+Unsupported Codex features exit with status 2 before launching a worker or
+changing coordination state. Unknown agents also exit with status 2; missing
+agent executables exit with status 127. There is no fallback to another agent.
+Standalone coordination and behavior commands are agent-independent. Codex
+BDD integration and automated role execution are not provided in this phase.
+`pien diagnostics` reports the selected agent and current Codex limitations.
+
+### Coordination from either agent
+
+The same `pien coord` commands work from Pi, Codex, and a human terminal,
+without either coding agent, Bubblewrap, or Nix installed:
+
+```bash
+pien coord status
+pien coord list issues open
+pien coord show ISSUE_ID
+```
+
+Keep the existing `.pi-en-coordination.yaml` attachment and project-local
+`.pi-en/coordination` checkout. Agent identity and role are separate from the
+runtime selector:
+
+```bash
+export PIEN_AGENT=codex
+export PI_EN_COORD_AGENT_ID=codex-worker-01
+export PI_EN_COORD_ROLE=reviewer
+pien "Review ISSUE_ID and record the result"
+```
+
+Give concurrent workers distinct identities. Existing `PI_EN_COORD_*`
+configuration names, ownership rules, event formats, and implementation
+references remain unchanged.
+
+When coordination is attached, the Codex adapter supplies instructions to read
+its `AGENTS.md` and the agent-coordination skill. It prefers a project-owned
+skill in the coordination checkout, falling back to the bundled skill. With
+`PI_EN_COORD_ROLE` set, it supplies the corresponding role guidance, preferring
+`.pi/roles/ROLE.md` in the implementation repository over bundled roles.
+Unknown or invalid roles fail before launch. Only the Markdown role body is
+applicable to Codex; Pi tool lists and thinking settings do not configure it.
+
+This context uses a per-invocation `developer_instructions` configuration
+override. It does not write Codex settings or project instructions, but replaces
+any configured `developer_instructions` value for that invocation. A later
+native `-c developer_instructions=...` argument can override it. Existing
+Codex permission and authentication settings are retained. Git commits and
+synchronization remain subject to Codex's permissions; a writable workspace
+alone does not guarantee permission to update protected Git metadata.
+Launching an agent never automatically claims an issue or updates shared state.
+
+Existing coordination rules are updated explicitly:
+
+```bash
+pien coord rules upgrade --preview
+pien coord rules upgrade --push
+```
+
+The non-Nix installer installs the shared command set without requiring an
+agent runtime. `--check-deps` checks installation and core coordination tools;
+agent launchers check their own executable/runtime dependencies. Requirements
+and requirements-coverage generation additionally require Node on the host.
+No Nix installation is required for these workflows. Existing Nix packaging is
+preserved; shipping the Codex adapter in a package does not add Codex support
+for `--runtime nix`.
+
 ## 60-second example
 
 Assuming Linux, Git, and a configured host `pi` command are already available,
@@ -243,10 +344,10 @@ Install or configure these on the host before using this repository.
 
 ### Required host dependencies
 
-- **Linux** with unprivileged user namespaces/Bubblewrap support.
-- **`pi-coding-agent`** installed on the host and available as `pi` on `PATH`.
+- **For Pi launches: Linux** with unprivileged user namespaces/Bubblewrap support.
+- **For Pi launches: `pi-coding-agent`** installed on the host and available as `pi` on `PATH`.
   `pi-en` does not pin or install Pi itself.
-- **Model credentials** for Pi, either in Pi's normal auth files under
+- **For Pi launches: model credentials** for Pi, either in Pi's normal auth files under
   `~/.pi/agent` or as provider environment variables such as
   `ANTHROPIC_API_KEY` / `OPENAI_API_KEY`.
 - **Git** or another way to fetch this repository.
@@ -2135,6 +2236,22 @@ Run the whole project test suite with:
 ```bash
 tests/run.sh
 ```
+
+Shared agent routing and integration checks can also run independently:
+
+```bash
+tests/pien-dispatcher.sh
+tests/pien-agents.sh
+tests/pi-en-install-non-nix.sh
+```
+
+The agent integration check uses Node, local executable stubs, and temporary
+Git repositories. It exercises argument forwarding, capability failures,
+installation without agent runtimes, guidance loading, and a mixed-worker
+coordination lifecycle without model calls. Domain-wide requirements and
+item-state checks in the full suite additionally need this project's actual
+coordination checkout. If temporary fixtures live beneath this Git checkout,
+set `GIT_CEILING_DIRECTORIES` to the fixture parent to isolate Git discovery.
 
 Coordination helper smoke tests:
 

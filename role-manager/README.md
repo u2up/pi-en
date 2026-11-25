@@ -120,3 +120,13 @@ persistent checklist above later prompts. `/role-clear` removes active role UI
 decorations. While a role is active, the
 extension also exports `PI_EN_COORD_ROLE` to Pi subprocesses using the role's
 `coordCommitter` value, or the role name when `coordCommitter` is omitted.
+
+## Direct Codex role guidance
+
+`PI_EN_COORD_ROLE=reviewer pien --agent codex` loads guidance from the
+implementation repository's `.pi/roles/reviewer.md`, falling back to the
+bundled role. The adapter asks Codex to follow the Markdown body; it does not
+load this Pi extension, enforce Pi tool lists, set thinking levels, or expose
+`role_cycle_done`. Codex serial role automation is not supported yet.
+Worker identity remains `PI_EN_COORD_AGENT_ID`, independently of the selected
+runtime and role.

@@ -62,6 +62,11 @@ launch_agent() {
         *) break ;;
       esac
     done
+    # -- terminates pien parsing; it is not a native Codex prompt delimiter.
+    # Pass a second -- when a literal native delimiter is desired.
+    if [ "${agent_args[0]:-}" = "--" ]; then
+      agent_args=("${agent_args[@]:1}")
+    fi
   fi
   case "$selected_agent" in
     pi) exec_command pi-en "${agent_args[@]}" ;;
@@ -71,7 +76,7 @@ launch_agent() {
 
 usage() {
   cat <<'USAGE'
-pien - pi-en command namespace
+pien - shared Pi, Codex, and coordination command namespace
 
 Usage:
   pien [--agent pi|codex] [command or prompt...]
@@ -96,7 +101,7 @@ Usage:
   pien help [command...]
 
 Commands:
-  run                 Run pi-en (existing command: pi-en)
+  run                 Launch the selected agent (default: pi)
   raw                 Run pi-en with --raw (existing command: pi-en --raw)
   shell               Run a pi-en shell (existing command: pi-en-shell)
   sandbox             Run the sandbox helper (existing command: pi-en-bwrap)
@@ -126,6 +131,10 @@ recipe, install, update, uninstall, and sandbox commands have separate option se
 
 Agent selection: --agent wins over PIEN_AGENT, which defaults to pi.
 Coordination commands are independent of agent selection.
+Codex launches directly on the host with native auth and permissions.
+Codex runtime selection, sandbox/shell/raw modes, and serial roles are not
+supported yet. Use 'pien --agent codex -- --help' for native Codex options.
+Existing low-level pi-en commands remain Pi-specific.
 
 Use 'pien -- ...' to pass a first Pi argument that would otherwise be
 parsed as a pien subcommand.
@@ -153,7 +162,7 @@ diagnostics_output() {
   if command -v pien >/dev/null 2>&1; then
     printf 'pien=%s\n' "$(command -v pien)"
   fi
-  if command -v pi-en-coord-status >/dev/null 2>&1; then
+  if [ -x "$script_dir/pi-en-coord-status" ] || command -v pi-en-coord-status >/dev/null 2>&1; then
     printf 'coordination_helpers=available\n'
   else
     printf 'coordination_helpers=unavailable\n'
@@ -465,8 +474,33 @@ _pien() {
     compgen -W "$1" -- "$cur"
   }
 
-  launcher_options="--runtime --runtime= --flake --flake= --devshell --devshell= --help -h"
+  launcher_options="--agent --agent= --runtime --runtime= --flake --flake= --devshell --devshell= --help -h"
   path_options="--coord-dir --coordination-dir --designs-dir --output -o --prefix --artifact-url --flake --domain-generated-file --project-root"
+
+  # A literal delimiter ends wrapper completion, including --agent handling.
+  for ((i = 1; i < cword; i++)); do
+    [ "${words[i]}" != "--" ] || return 0
+  done
+  if [ "$prev" = "--agent" ]; then
+    COMPREPLY=( $(_pien_comp_words "pi codex") )
+    return 0
+  fi
+  if [[ "$cur" == --agent=* ]]; then
+    COMPREPLY=( $(_pien_comp_words "--agent=pi --agent=codex") )
+    return 0
+  fi
+  # Normalize leading global selectors so command completion keeps its usual
+  # offsets (e.g. pien --agent codex coord st).
+  while [ "$cword" -gt 1 ]; do
+    case "${words[1]:-}" in
+      --agent)
+        [ "$cword" -gt 2 ] || break
+        words=("${words[0]}" "${words[@]:3}")
+        cword=$((cword - 2)) ;;
+      --agent=*) words=("${words[0]}" "${words[@]:2}"); cword=$((cword - 1)) ;;
+      *) break ;;
+    esac
+  done
 
   raw_marker_seen=false
   for ((i = 1; i < cword; i++)); do
@@ -570,7 +604,7 @@ _pien() {
         fi
         ;;
       raw) option_words="--help -h" ;;
-      roles\ serial) option_words="--role --limit --coord-dir --help -h" ;;
+      roles\ serial) option_words="--agent --agent= --role --limit --coord-dir --help -h" ;;
       recipe\ flake-agent-shell) option_words="--help -h" ;;
       install) option_words="--prefix --check-deps --url --ref --repo --artifact-url --help -h" ;;
       update) option_words="--prefix --check-deps --url --ref --repo --artifact-url --help -h" ;;
