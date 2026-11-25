@@ -47,6 +47,14 @@ try {
   mkdirSync(join(project, 'nested'));
   pien(['Inspect this project'], { cwd: join(project, 'nested'), env: codexEnv });
   assert.deepEqual(records(), [project, 'codex', '', '', join(project, '.pi-en/coordination'), 'Inspect this project']);
+  // A relative PATH entry must select the caller's binary, not one under the Git root.
+  for (const dir of ['bin', 'nested/bin']) mkdirSync(join(project, dir));
+  writeFileSync(join(project, 'nested/bin/codex'), stub, { mode: 0o755 });
+  writeFileSync(join(project, 'bin/codex'), '#!/bin/bash\nexit 99\n', { mode: 0o755 });
+  pien(['Inspect via relative PATH'], {
+    cwd: join(project, 'nested'), env: { ...codexEnv, PATH: `bin:${baseEnv.PATH}` },
+  });
+  assert.deepEqual(records(), [project, 'codex', '', '', join(project, '.pi-en/coordination'), 'Inspect via relative PATH']);
   pien(['run', '--agent', 'codex', '--', '--agent', 'pi'], { env: { ...codexEnv, PIEN_AGENT: 'pi' } });
   assert.deepEqual(records().slice(5), ['--agent', 'pi']);
   pien(['--', '--help'], { env: codexEnv });

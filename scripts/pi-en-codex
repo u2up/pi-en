@@ -3,14 +3,19 @@ set -euo pipefail
 
 # This adapter intentionally uses the host Codex runtime and its native
 # authentication and permission settings. It never enters the Pi launcher.
-if ! command -v codex >/dev/null 2>&1; then
+if ! codex_path="$(type -P codex)"; then
   echo "pien: codex was not found on PATH; install and authenticate Codex first." >&2
   exit 127
 fi
 
+# Resolve relative PATH entries against the caller's directory, not the Git root.
+case "$codex_path" in
+  /*) ;;
+  *) codex_path="$(pwd -P)/$codex_path" ;;
+esac
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 project_root="$(git rev-parse --show-toplevel 2>/dev/null || pwd -P)"
 cd "$project_root"
-script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 if [ -x "$script_dir/pien" ]; then
   export PATH="$script_dir:$PATH"
 fi
@@ -70,6 +75,6 @@ if [ -n "$context" ]; then
   context="${context//$'\n'/\\n}"
   context="${context//$'\r'/\\r}"
   context="${context//$'\t'/\\t}"
-  exec codex -c "developer_instructions=\"$context\"" "$@"
+  exec "$codex_path" -c "developer_instructions=\"$context\"" "$@"
 fi
-exec codex "$@"
+exec "$codex_path" "$@"

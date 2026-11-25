@@ -21,8 +21,8 @@ require_capability() {
   exit 2
 }
 
-# Consume only leading wrapper options. Never interpret a prompt or arguments
-# following -- as pien options.
+# Consume only leading wrapper options. A prompt, --, or --raw ends pien
+# parsing, even when Pi's optional delimiter after --raw is omitted.
 parse_agent_options() {
   agent_args=()
   while [ "$#" -gt 0 ]; do
@@ -41,17 +41,21 @@ parse_agent_options() {
         shift
         if [ "$#" -gt 0 ]; then agent_args+=("$1"); shift; fi
         ;;
-      --runtime=*|--flake=*|--devshell=*|--raw)
+      --runtime=*|--flake=*|--devshell=*)
         agent_args+=("$1"); shift ;;
+      --raw) agent_args+=("$@"); break ;;
       *) agent_args+=("$@"); break ;;
     esac
   done
 }
 
 launch_agent() {
+  local inside_sandbox="${PI_EN_INSIDE_SANDBOX:-0}"
+  if [ "$inside_sandbox" = "1" ]; then
+    sandbox_outer_only_message "$@"
+  fi
+  if [ "${1:-}" = "run" ]; then shift; fi
   parse_agent_options "$@"
-  validate_agent
-  export PIEN_AGENT="$selected_agent"
   require_capability launch
   if [ "$selected_agent" = "codex" ]; then
     local arg
@@ -68,6 +72,9 @@ launch_agent() {
       agent_args=("${agent_args[@]:1}")
     fi
   fi
+  # Report unsupported capabilities above, but never launch from the sandbox.
+  if [ "$inside_sandbox" = "1" ]; then exit 2; fi
+  export PIEN_AGENT="$selected_agent"
   case "$selected_agent" in
     pi) exec_command pi-en "${agent_args[@]}" ;;
     codex) exec_command pi-en-codex "${agent_args[@]}" ;;
@@ -169,9 +176,13 @@ diagnostics_output() {
   fi
 }
 
-sandbox_outer_only() {
+sandbox_outer_only_message() {
   echo "pien: '$*' must be run from the outer terminal, not from inside Pi's sandbox." >&2
   echo "pien: inside the sandbox, use 'pien help', 'pien diagnostics', 'pien recipe ...', or 'pien coord ...'." >&2
+}
+
+sandbox_outer_only() {
+  sandbox_outer_only_message "$@"
   exit 2
 }
 
@@ -844,10 +855,7 @@ while [ "$#" -gt 0 ]; do
 done
 
 if [ "$#" -eq 0 ]; then
-  if [ "${PI_EN_INSIDE_SANDBOX:-0}" = "1" ]; then
-    sandbox_outer_only run
-  fi
-  launch_agent
+  launch_agent run
 fi
 
 case "${1:-}" in
@@ -862,12 +870,6 @@ case "${1:-}" in
   diagnostics|diagnose|diag)
     diagnostics_output
     exit 0
-    ;;
-  --runtime|--runtime=*|--flake|--flake=*|--devshell|--devshell=*|--raw)
-    if [ "${PI_EN_INSIDE_SANDBOX:-0}" = "1" ]; then
-      sandbox_outer_only "$@"
-    fi
-    launch_agent "$@"
     ;;
   help)
     shift
@@ -885,17 +887,8 @@ case "${1:-}" in
       codex) launch_agent -- "$@" ;;
     esac
     ;;
-  run)
-    shift
-    if [ "${PI_EN_INSIDE_SANDBOX:-0}" = "1" ]; then
-      sandbox_outer_only run "$@"
-    fi
-    launch_agent "$@"
-    ;;
   raw)
     shift
-    parse_agent_options "$@"
-    set -- "${agent_args[@]}"
     require_capability 'Pi raw mode'
     if [ "${PI_EN_INSIDE_SANDBOX:-0}" = "1" ]; then
       sandbox_outer_only raw "$@"
@@ -1054,10 +1047,5 @@ case "${1:-}" in
       *) unknown completion "${1:-}" ;;
     esac
     ;;
-  *)
-    if [ "${PI_EN_INSIDE_SANDBOX:-0}" = "1" ]; then
-      sandbox_outer_only "$@"
-    fi
-    launch_agent "$@"
-    ;;
+  *) launch_agent "$@" ;;
 esac

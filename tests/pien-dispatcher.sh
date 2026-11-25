@@ -80,6 +80,9 @@ PIEN_AGENT=codex run_case $'cmd=pi-en-behavior\narg=lint' behavior lint
 run_case $'cmd=pi-en\narg=--first' -- --first
 run_case $'cmd=pi-en\narg=--foo' run --foo
 run_case $'cmd=pi-en\narg=--raw\narg=--\narg=run' raw -- run
+run_case $'cmd=pi-en\narg=--raw\narg=--agent\narg=native-value' --raw --agent native-value
+run_case $'cmd=pi-en\narg=--raw\narg=--agent\narg=native-value' raw --agent native-value
+run_case $'cmd=pi-en\narg=--runtime=host\narg=--raw\narg=--agent=codex' run --runtime=host --raw --agent=codex
 run_case $'cmd=pi-en\narg=--raw\narg=--runtime\narg=host\narg=--flake\narg=.#agent\narg=--devshell=agent\narg=--\narg=run' raw --runtime host --flake .#agent --devshell=agent -- run
 run_case $'cmd=pi-en-shell\narg=--runtime\narg=nix' shell --runtime nix
 run_case $'cmd=pi-en-bwrap\narg=--continue' sandbox --continue
@@ -143,8 +146,10 @@ esac
 run_sandbox_outer_only_case() {
   local args=("$@")
   : > "$tmp_dir/log"
-  if PI_EN_INSIDE_SANDBOX=1 PIEN_TEST_LOG="$tmp_dir/log" PATH="$tmp_dir/bin:$PATH" "$tmp_dir/support/pien" "${args[@]}" >"$tmp_dir/out" 2>"$tmp_dir/err"; then
-    echo "in-sandbox outer-only command unexpectedly succeeded: pien ${args[*]}" >&2
+  local status=0
+  PI_EN_INSIDE_SANDBOX=1 PIEN_TEST_LOG="$tmp_dir/log" PATH="$tmp_dir/bin:$PATH" "$tmp_dir/support/pien" "${args[@]}" >"$tmp_dir/out" 2>"$tmp_dir/err" || status=$?
+  if [ "$status" -ne 2 ]; then
+    echo "in-sandbox outer-only command exited $status, expected 2: pien ${args[*]}" >&2
     exit 1
   fi
   if [ -s "$tmp_dir/log" ]; then
@@ -161,6 +166,11 @@ run_sandbox_outer_only_case() {
 
 run_sandbox_outer_only_case
 run_sandbox_outer_only_case run --foo
+run_sandbox_outer_only_case --agent codex run 'Inspect coordination'
+run_sandbox_outer_only_case --agent codex run --runtime host
+grep -Fq "runtime selection is not supported for agent 'codex'" "$tmp_dir/err"
+run_sandbox_outer_only_case run --agent=codex --flake .#agent
+grep -Fq "runtime selection is not supported for agent 'codex'" "$tmp_dir/err"
 run_sandbox_outer_only_case --runtime nix
 run_sandbox_outer_only_case shell -- -lc true
 run_sandbox_outer_only_case sandbox --help

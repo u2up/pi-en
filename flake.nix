@@ -139,10 +139,13 @@
           ] ++ installCommands ++ coordinationCommands);
           pienBin = pkgs.writeShellScriptBin "pien" ''
             set -euo pipefail
+            # nix run need not put the app on PATH. Keep its dispatcher
+            # available to workers even after they change directories.
+            pien_path="$(${pkgs.coreutils}/bin/realpath -- "$0")"
             if [ "''${PI_EN_NIX_SHELL:-0}" = "1" ]; then
-              export PATH="''${PATH:-}:${runtimePath}"
+              export PATH="''${PATH:-}:''${pien_path%/*}:${runtimePath}"
             else
-              export PATH="${runtimePath}:''${PATH:-}"
+              export PATH="''${pien_path%/*}:${runtimePath}:''${PATH:-}"
             fi
             exec -a pien ${pkgs.bash}/bin/bash ${./scripts/pien} "$@"
           '';
@@ -512,6 +515,27 @@
             command -v pi-en-bootstrap-coordination >/dev/null
             pi-en-coord-lint --help >/dev/null
             pi-en-bootstrap-coordination --help >/dev/null
+          '';
+
+          pien-codex-app-smoke = smokeCheck "pien-codex-app-smoke" [ pkgs.git ] ''
+            mkdir -p home bin project/nested project/.pi-en/coordination
+            touch project/.pi-en/coordination/AGENTS.md
+            git init -q project
+            cat > bin/codex <<'CODEX'
+            #!${pkgs.bash}/bin/bash
+            set -euo pipefail
+            test "$PWD" = "$TEST_PROJECT"
+            test "$1" = -c
+            [[ "$2" == developer_instructions=*AGENTS.md* ]]
+            test "$3" = 'Inspect coordination'
+            pien coord status --help
+            CODEX
+            chmod +x bin/codex
+            fixture_dir="$PWD"
+            cd project/nested
+            env -i HOME="$fixture_dir/home" PATH="$fixture_dir/bin" \
+              TEST_PROJECT="$fixture_dir/project" \
+              ${self.apps.${system}.pien.program} --agent codex run 'Inspect coordination'
           '';
 
           behavior-adapter-smoke = smokeCheck "pi-en-behavior-adapter-smoke" [ pien ] ''
