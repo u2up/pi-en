@@ -292,6 +292,18 @@ remove_obsolete_commands() {
   done
 }
 
+manifest_owns_wrapper() {
+  local name="$1" path
+  [ -f "$manifest" ] || return 1
+  while IFS= read -r path; do
+    # Compare the parent directories, not the wrapper's symlink target.
+    if [[ "$path" == /*/"$name" && "${path%/*}" -ef "$bin_dir" ]]; then
+      return 0
+    fi
+  done < "$manifest"
+  return 1
+}
+
 run_uninstall() {
   if [ ! -f "$manifest" ]; then
     echo "pi-en-install-non-nix: manifest not found: $manifest" >&2
@@ -683,7 +695,7 @@ chmod +x "$share_dir/scripts"/pi-en-coord-* \
 if [ -f "$share_dir/scripts/pi-en-codex" ]; then
   chmod +x "$share_dir/scripts/pi-en-codex"
   command_names+=(pi-en-codex)
-elif [ -f "$manifest" ] && grep -Fxq "$bin_dir/pi-en-codex" "$manifest"; then
+elif manifest_owns_wrapper pi-en-codex; then
   rm -f "$bin_dir/pi-en-codex"
 fi
 

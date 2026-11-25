@@ -102,6 +102,29 @@ for path in "$codex_wrapper" "$codex_adapter"; do
   fi
 done
 
+# A relative --prefix can leave a dot component in the old manifest.
+(
+  cd "$workdir"
+  prefix="$(pwd -P)/relative-prefix"
+  "$repo_root/scripts/pi-en-install-non-nix" --prefix ./relative-prefix
+  wrapper="$prefix/bin/pi-en-codex"
+  manifest="$prefix/share/pi-en/install-manifest"
+  assert_file "$wrapper"
+
+  PI_EN_INSIDE_SANDBOX=0 "$prefix/bin/pien" update \
+    --prefix "$prefix" --artifact-url "file://$pre_codex_archive"
+  if [ -e "$wrapper" ] || [ -L "$wrapper" ] || grep -Fq '/bin/pi-en-codex' "$manifest"; then
+    echo "managed Codex wrapper survived downgrade across equivalent prefixes" >&2
+    exit 1
+  fi
+
+  printf 'unmanaged Codex wrapper\n' > "$wrapper"
+  PI_EN_INSIDE_SANDBOX=0 "$prefix/bin/pien" update \
+    --prefix ./relative-prefix --artifact-url "file://$pre_codex_archive"
+  "$prefix/bin/pi-en-uninstall"
+  grep -Fxq 'unmanaged Codex wrapper' "$wrapper"
+)
+
 remote_script_dir="$workdir/remote-script"
 mkdir -p "$remote_script_dir"
 cp "$repo_root/scripts/pi-en-install-non-nix" "$remote_script_dir/pi-en-install-non-nix"
