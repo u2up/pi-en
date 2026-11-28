@@ -23,12 +23,19 @@ Options:
   --role ROLE       Coordination role; default: PI_EN_COORD_ROLE
   --repo-id ID      Lifecycle repository scope in repo-layout domains
   --pass            Mark verification passed; default
-  --fail            Mark verification failed and reopen developer work
-  --result TEXT     Verification message text
+  --fail            Reopen developer work for an observed defect; record evidence
+  --block           Defer a reviewed, unverified done issue; requires --result
+  --resume          Clear a verification blocker without passing verification
+  --result TEXT     Verification message; for --block, state the missing
+                    prerequisite and evidence that verification cannot run
   --no-pull         Do not pull/rebase before updating verification
   --no-push         Commit but do not push after updating verification
   --force           Allow verifying an item that is not in done state
   -h, --help        Show this help
+
+A blocked issue stays reviewed and unverified. Resume it explicitly when
+prerequisites are available, before attempting --pass or --fail. Skipped or
+unrun checks are not a pass. --force does not bypass blocker checks.
 
 In repo-layout domains, mutating lifecycle operations reject issues outside
 --repo-id scope by default; --force does not bypass repo-scope protection.
@@ -39,7 +46,7 @@ coord_dir_opt=""
 agent_id="$(coord_default_agent)"
 role="$(coord_default_role)"
 result=""
-verification_passed=1
+action=""
 pull_first=1
 push_after=1
 force=0
@@ -68,12 +75,9 @@ while [ "$#" -gt 0 ]; do
       repo_id_opt="$2"
       shift 2
       ;;
-    --pass)
-      verification_passed=1
-      shift
-      ;;
-    --fail)
-      verification_passed=0
+    --pass|--fail|--block|--resume)
+      [ -z "$action" ] || coord_die "choose only one of --pass, --fail, --block, or --resume"
+      action="${1#--}"
       shift
       ;;
     --result)
@@ -109,6 +113,10 @@ done
 
 [ -n "$item_query" ] || coord_die "item is required"
 [ -n "$agent_id" ] || coord_die "agent id must not be empty"
+action="${action:-pass}"
+if [ "$action" = "block" ] && [[ ! "$result" =~ [^[:space:]] ]]; then
+  coord_die "--block requires --result with the missing prerequisite and evidence"
+fi
 
 project_dir="$(coord_project_root)"
 coord_dir="$(coord_resolve_dir "$coord_dir_opt")"
@@ -136,34 +144,67 @@ if [ "$status" != "done" ] && [ "$force" != "1" ]; then
   coord_die "verification normally applies to done items; use --force to override"
 fi
 
+blocked=0
+if coord_item_flag_true "$item_path" verification_blocked; then
+  blocked=1
+fi
+case "$action" in
+  block|resume)
+    if [ "$status" != "done" ] \
+      || ! coord_item_flag_true "$item_path" reviewed \
+      || coord_item_flag_true "$item_path" verified; then
+      coord_die "--$action requires a reviewed, unverified done issue: $item_id"
+    fi
+    if [ "$action" = "block" ] && [ "$blocked" = "1" ]; then
+      coord_die "verification is already blocked: $item_id"
+    elif [ "$action" = "resume" ] && [ "$blocked" = "0" ]; then
+      coord_die "verification is not blocked: $item_id"
+    fi
+    ;;
+  pass|fail)
+    [ "$blocked" = "0" ] || coord_die "verification is blocked; use --resume first: $item_id"
+    ;;
+esac
+
 now="$(coord_timestamp_iso)"
 actor="$(coord_effective_actor "$agent_id" "$role")"
 event_id="$(coord_next_event_id "$item_path")"
 message_id="$(coord_message_id_for_event "$event_id")"
 
-if [ "$verification_passed" = "1" ]; then
-  [ -n "$result" ] || result="Verified."
-  event_type="verified"
-  coord_set_item_values \
-    "$item_path" \
-    "verified=true" \
-    "updated=$now"
-  message="Verify $item_id"
-else
-  [ -n "$result" ] || result="Verification failed; returned to open developer work."
-  event_type="verification_failed"
-  item_path="$(coord_move_issue_item_to_status "$item_path" open)"
-  coord_set_item_values \
-    "$item_path" \
-    "status=open" \
-    "updated=$now" \
-    "done=null" \
-    "closed=null" \
-    "owner=null" \
-    "reviewed=false" \
-    "verified=false"
-  message="Reject verification $item_id"
-fi
+case "$action" in
+  pass)
+    [ -n "$result" ] || result="Verified."
+    event_type="verified"
+    coord_set_item_values "$item_path" "verified=true" "updated=$now"
+    message="Verify $item_id"
+    ;;
+  fail)
+    [ -n "$result" ] || result="Verification failed; returned to open developer work."
+    event_type="verification_failed"
+    item_path="$(coord_move_issue_item_to_status "$item_path" open)"
+    coord_set_item_values \
+      "$item_path" \
+      "status=open" \
+      "updated=$now" \
+      "done=null" \
+      "closed=null" \
+      "owner=null" \
+      "reviewed=false" \
+      "verified=false"
+    message="Reject verification $item_id"
+    ;;
+  block)
+    event_type="verification_blocked"
+    coord_set_item_values "$item_path" "verification_blocked=true" "updated=$now"
+    message="Block verification $item_id"
+    ;;
+  resume)
+    [ -n "$result" ] || result="Verification resumed."
+    event_type="verification_resumed"
+    coord_set_item_values "$item_path" "verification_blocked=false" "updated=$now"
+    message="Resume verification $item_id"
+    ;;
+esac
 
 coord_set_current_pointers "$item_path" "$event_id" "$message_id"
 coord_append_item_event_message \

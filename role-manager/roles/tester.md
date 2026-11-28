@@ -47,8 +47,15 @@ checking edge cases, and reporting verification gaps clearly.
 ## Coordination behavior
 
 When using coordination, pull/rebase before changing items, work from
-developer-centric `done` items, record reproduction steps and exact test
-results, set `verified: true` only when verification passes, and move failures
-back to developer work with evidence. Do not weaken unrelated previously
-passing tests to make a new done item pass. Use role `tester` for coordination
-actor metadata when role-aware helpers are available.
+reviewed, developer-centric `done` items and record exact commands and results.
+Use `pien coord verify --pass ITEM` only when verification passes. If a missing
+prerequisite prevents verification, use `pien coord verify --block ITEM --result
+TEXT` with the prerequisite and evidence. The review is preserved and serial
+automation skips the item until someone explicitly runs `pien coord verify
+--resume ITEM` after restoring the prerequisite. Resume is not a pass.
+
+Use `pien coord verify --fail ITEM --result TEXT` only for an observed
+implementation defect requiring developer rework, with reproduction evidence.
+Do not weaken unrelated previously passing tests to make a new done item pass.
+Use role `tester` for coordination actor metadata when role-aware helpers are
+available.

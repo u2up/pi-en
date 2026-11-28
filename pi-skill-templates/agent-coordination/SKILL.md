@@ -45,8 +45,11 @@ remotes are derived operational aliases.
 7. Return to the coordination repo, pull/rebase, mark developer-completed work
    as `done` with a new event/message and implementation refs, then commit and
    push.
-8. Review and verification act on `done` items. Review failures or test
-   failures move the item back to `open` with factual failure evidence.
+8. Review and verification act on `done` items. Review failures or observed
+   implementation defects move the item back to `open` with evidence. If a
+   missing prerequisite prevents verification, use `pien coord verify --block`
+   with `--result` instead. Resume explicitly with `pien coord verify --resume`
+   once the prerequisite is restored; the review remains valid.
 9. Move an item to `closed` only after it is `done`, `reviewed: true`, and
    `verified: true`.
 

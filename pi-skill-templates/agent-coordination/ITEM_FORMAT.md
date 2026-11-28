@@ -196,6 +196,12 @@ implementation refs where possible. When final-closing an issue, use `git mv`
 into `closed/`, set `status: closed`, set `closed: <timestamp>`, update
 `current`, and append a `closed` event.
 
+The optional top-level `verification_blocked` flag defaults to false when
+absent. A true value defers verification on a reviewed, unverified `done`
+issue without changing its owner, `done` timestamp, or implementation refs.
+Only an explicit verification resume restores tester eligibility for the
+same handoff. A new `done` handoff resets the flag.
+
 ## Testability and test linkage
 
 Every item should declare whether it requires a directly item-matched test:
@@ -328,6 +334,8 @@ not embedded `events`/`messages`. Use these event types where possible:
 - `review_failed`: independent review failed and developer work reopened;
 - `verified`: tester or automation verification passed;
 - `verification_failed`: verification failed and developer work reopened;
+- `verification_blocked`: verification deferred with prerequisite evidence;
+- `verification_resumed`: blocker cleared without marking verification passed;
 - `closed`: final acceptance after done, reviewed, and verified;
 - `updated`: factual update that is not a state transition;
 - `linked`: later addition of implementation, PR, release, test, or commit

@@ -177,7 +177,8 @@ coord_set_item_values \
   "done=$now" \
   "closed=null" \
   "reviewed=false" \
-  "verified=false"
+  "verified=false" \
+  "verification_blocked=false"
 coord_set_current_pointers "$item_path" "$event_id" "$message_id"
 coord_append_item_event_message \
   "$item_path" \

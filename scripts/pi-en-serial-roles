@@ -49,9 +49,12 @@ Options:
   -h, --help              Show this help
 
 Work priority:
-  1. tester:   done issues with reviewed:true and verified:false
+  1. tester:   done issues with reviewed:true and verified:false, not blocked
   2. reviewer: done issues with reviewed:false
   3. developer: open issues, claimed before Pi is invoked
+
+Both queue modes skip verification-blocked issues until explicitly resumed
+with pien coord verify --resume ITEM.
 
 Each job starts a fresh pi-en raw session and does not pass --continue.
 USAGE
@@ -602,7 +605,8 @@ issue_eligible_for_role() {
     tester)
       [ "$status" = "done" ] || return 1
       coord_item_flag_true "$file" reviewed || return 1
-      if coord_item_flag_true "$file" verified; then
+      if coord_item_flag_true "$file" verified \
+        || coord_item_flag_true "$file" verification_blocked; then
         return 1
       fi
       return 0
@@ -654,10 +658,7 @@ select_next_work_in_coord() {
     raw_type="$(coord_item_value "$file" type || true)"
     file_type="$(coord_item_type_canonical "$raw_type")"
     [ "$file_type" = "issue" ] || continue
-    status="$(status_lc_for_file "$file")"
-    if [ "$status" = "done" ] \
-      && coord_item_flag_true "$file" reviewed \
-      && ! coord_item_flag_true "$file" verified; then
+    if issue_eligible_for_role tester "$file"; then
       item_id="$(item_id_for_file "$file")"
       printf 'tester\t%s\t%s\n' "$item_id" "$file"
       return 0
@@ -722,7 +723,7 @@ role_prompt() {
     tester)
       verify_helper="$(coord_helper_prompt_cmd pi-en-coord-verify)"
       goal="Verify coordination issue $item only."
-      helper_text="Run item-appropriate checks for this reviewed done item, then run $verify_helper --pass or $verify_helper --fail for this item and stop without closing other work."
+      helper_text="Run item-appropriate checks for this reviewed done item. Use $verify_helper --pass only when verification passes; a skipped or unrun check is not a pass. If a prerequisite is missing, use $verify_helper --block $item --result TEXT and state the missing prerequisite and evidence. Use $verify_helper --fail only for an observed implementation defect requiring developer rework, and include evidence in --result. Stop without closing other work."
       ;;
     *)
       die "unknown role: $role"

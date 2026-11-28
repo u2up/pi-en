@@ -41,7 +41,11 @@ after review and verification.
 9. Reviewers and testers work from `done/`: review pass sets
    `reviewed: true`, verification pass sets `verified: true`, and either
    failure moves the item back to `open/` with a failure event explaining what
-   developer work is required.
+   developer work is required. Report a verification failure only for an
+   observed implementation defect. For missing prerequisites, use `pien coord
+   verify --block ITEM --result TEXT` with evidence instead. The reviewed done
+   item stays unverified and serial automation skips it until an explicit
+   `pien coord verify --resume ITEM` after the prerequisite is restored.
 10. Verification events should record exact commands and results. If an item is
     `testable: yes`, run or cite the matching project-repository script under
     `tests/items/.../<item-id>.sh`.

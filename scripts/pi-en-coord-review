@@ -161,7 +161,8 @@ else
     "closed=null" \
     "owner=null" \
     "reviewed=false" \
-    "verified=false"
+    "verified=false" \
+    "verification_blocked=false"
   message="Reject review $item_id"
 fi
 

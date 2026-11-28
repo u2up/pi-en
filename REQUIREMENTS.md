@@ -262,6 +262,9 @@ Acceptance criteria:
 - The orchestrator prefers downstream work before new development:
   tester-eligible items, then reviewer-eligible items, then open developer
   items.
+- Missing verification prerequisites can defer a tester handoff without
+  resetting its review or reopening developer work. The loop skips that
+  handoff until an explicit resume after the prerequisites are restored.
 - Each selected issue is handled in a fresh Pi session, not by continuing
   a previous role session.
 - The design explains that tmux and per-role clone locking are deferred
@@ -985,17 +988,25 @@ file edits:
   disabled by options;
 - `pi-en-coord-done` pulls, moves issue items to `done/`, sets
   `status: done`, `done: <timestamp>`, `closed: null`, `reviewed: false`,
-  and `verified: false`, appends a `done` event/message with optional
+  `verified: false`, and `verification_blocked: false`; appends a
+  `done` event/message with optional
   structured implementation refs (`repo`, `branch`, full `commit`), commits,
   and pushes unless disabled by options. Its `--implementation-ref` option may
   accept `repo:branch@full-commit` as a compact CLI input format;
 - `pi-en-coord-review` pulls, marks done items reviewed on pass, or moves
-  them back to `open/` with `reviewed: false`, `verified: false`, and a
-  `review_failed` event on failure, then commits and pushes unless disabled
-  by options;
+  them back to `open/` with `reviewed: false`, `verified: false`,
+  `verification_blocked: false`, and a `review_failed` event on failure,
+  then commits and pushes unless disabled by options;
 - `pi-en-coord-verify` pulls, marks done items verified on pass, or moves
   them back to `open/` with `reviewed: false`, `verified: false`, and a
-  `verification_failed` event on failure, then commits and pushes unless
+  `verification_failed` event for an observed defect requiring developer
+  rework. For missing prerequisites, `--block` requires evidence in
+  `--result` and records `verification_blocked: true` and a
+  `verification_blocked` event on a reviewed, unverified done issue,
+  preserving the review and developer handoff. An absent flag is false.
+  `--resume` clears the flag and records a `verification_resumed` event
+  without passing verification or requiring another review. Pass and fail
+  require resume first if blocked. These transitions commit and push unless
   disabled by options;
 - `pi-en-coord-close` pulls, requires `status: done`, `reviewed: true`, and
   `verified: true` unless forced, moves issue items to `closed/`, sets closed
@@ -1154,7 +1165,9 @@ The command must:
   claiming, stashing, resetting, or discarding;
 - stop rather than discard or auto-stash unexpected project changes;
 - select tester work from done issues with `reviewed: true` and
-  `verified: false`;
+  `verified: false` unless verification is blocked; skip blocked handoffs
+  in both default and explicit-issue modes until `pi-en-coord-verify
+  --resume` clears the blocker;
 - select reviewer work from done issues with `reviewed: false`;
 - select developer work from open issues and claim it before launching the
   developer job;
@@ -1165,6 +1178,9 @@ The command must:
 - sleep and poll again when no eligible issue exists in default queue mode;
 - exit successfully when an explicit requested issue batch has no currently
   eligible work;
+- instruct testers to block on missing prerequisites with evidence, never
+  pass unrun verification, and report failure only with evidence of an
+  implementation defect requiring developer rework;
 - allow a bounded or dry-run mode suitable for automated tests.
 
 The command must not require tmux for the serial mode.

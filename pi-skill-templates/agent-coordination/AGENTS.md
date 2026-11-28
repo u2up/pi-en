@@ -182,18 +182,29 @@ verification.
   same agent continues the work, and append a `reopened` or `updated` event.
 - Done: use `git mv` into `done/`, set `status: done`, set
   `done: <timestamp>`, keep `closed: null`, reset `reviewed: false` and
-  `verified: false`, append a `done` event/message, and include structured
+  `verified: false`, and `verification_blocked: false`; append a `done`
+  event/message and include structured
   implementation refs where possible: `repo: pi-en`, `branch: main`, and the
   full `commit` hash.
 - Review pass: keep the item in `done/`, set `reviewed: true`, append a
   `reviewed` event/message, commit, and push.
 - Review fail: move the item back to `open/`, set `status: open`, clear
   `owner: null`, reset `done: null`, `reviewed: false`, and
-  `verified: false`, append a `review_failed` event/message explaining what
-  must be fixed, commit, and push.
+  `verified: false`, and `verification_blocked: false`; append a
+  `review_failed` event/message explaining what must be fixed, commit, and push.
 - Verification pass: keep the item in `done/`, set `verified: true`, append a
   `verified` event/message with test evidence, commit, and push.
-- Verification fail: move the item back to `open/`, set `status: open`, clear
+- Verification block: if a prerequisite is missing, use `pien coord verify
+  --block ITEM --result TEXT` with the prerequisite and evidence. The helper
+  sets `verification_blocked: true` on a reviewed, unverified `done` issue and
+  appends a `verification_blocked` event/message without resetting review.
+  Serial automation skips the issue; a skipped or unrun check is not a pass.
+- Verification resume: after restoring the prerequisite, run `pien coord
+  verify --resume ITEM` to clear the blocker and append a
+  `verification_resumed` event/message. Resume does not pass verification or
+  require another review. Pass and fail require resume first.
+- Verification fail: only for observed implementation defects requiring
+  developer rework. Move the item back to `open/`, set `status: open`, clear
   `owner: null`, reset `done: null`, `reviewed: false`, and
   `verified: false`, append a `verification_failed` event/message with failing
   tests/items, commit, and push. Developers must fix their solution rather

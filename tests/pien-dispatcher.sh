@@ -294,6 +294,9 @@ assert_completion --prefix update --
 assert_completion --artifact-url update --
 assert_completion --check-deps update --
 assert_completion --repo-id coord status --
+assert_completion --block coord verify --b
+assert_completion --resume coord verify --res
+assert_no_completion --block coord review --b
 assert_completion --coordination-dir coord requirements generate --
 assert_completion --coord-dir coord requirements generate --
 assert_no_completion --designs-dir coord requirements generate --

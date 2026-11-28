@@ -2040,7 +2040,7 @@ pien coord new       create a templated item
 pien coord claim     claim an item, commit, and push
 pien coord done      mark developer work done, commit, and push
 pien coord review    mark review pass/fail, commit, and push
-pien coord verify    mark verification pass/fail, commit, and push
+pien coord verify    pass, fail, block, or resume verification
 pien coord close     final-close reviewed+verified done items
 pien coord lint      lint item IDs, status, and item-matched tests
 pien coord rules upgrade --preview
@@ -2081,6 +2081,20 @@ should not require reference rewrites. `pi-en-coord-done --implementation-ref
 Pi-en:main@<full-hash>` accepts the compact CLI form and writes the structured
 YAML form. `pi-en-coord-close` finalizes only items that are done, reviewed, and
 verified unless forced.
+
+If a missing prerequisite prevents verification, record it and the evidence:
+
+```bash
+pien coord verify --block ITEM --result 'Native CLI is required; command was not found.'
+```
+
+The issue remains done, reviewed, and unverified. Both serial queue modes
+skip it. Once the prerequisite is available, explicitly run
+`pien coord verify --resume ITEM` to make it tester-eligible again without
+another review. Resume does not verify the issue; a skipped or unrun check is
+not a pass. Use `pien coord verify --fail ITEM --result '…'` only for an observed
+implementation defect requiring developer rework, and include evidence.
+Pass and fail both require resuming a blocked handoff first.
 
 Commands that create item events or coordination commits accept `--role ROLE`
 and read `PI_EN_COORD_ROLE`. Item events store actor ID/role metadata explicitly;
@@ -2184,7 +2198,8 @@ job, and after each job completes. Serial automation logs and future local
 diagnostics default under
 `.pi-en/logs`. Work priority is:
 
-1. tester: done issues with `reviewed: true` and `verified: false`;
+1. tester: done issues with `reviewed: true` and `verified: false` that are
+   not verification-blocked;
 2. reviewer: done issues with `reviewed: false`;
 3. developer: open issues that are unowned or already owned by the agent.
 
