@@ -141,20 +141,25 @@ actor="$(coord_effective_actor "$agent_id" "$role")"
 event_id="$(coord_next_event_id "$item_path")"
 message_id="$(coord_message_id_for_event "$event_id")"
 
+candidate="$(mktemp "${TMPDIR:-/tmp}/pi-en-coord-candidate.XXXXXX")"
+trap 'rm -f "$candidate"' EXIT
+cp "$item_path" "$candidate"
+target_status="$(coord_issue_item_status_dir "$item_path")"
+[ -n "$target_status" ] || target_status="done"
 if [ "$review_passed" = "1" ]; then
   [ -n "$result" ] || result="Reviewed."
   event_type="reviewed"
   coord_set_item_values \
-    "$item_path" \
+    "$candidate" \
     "reviewed=true" \
     "updated=$now"
   message="Review $item_id"
 else
   [ -n "$result" ] || result="Review failed; returned to open developer work."
   event_type="review_failed"
-  item_path="$(coord_move_issue_item_to_status "$item_path" open)"
+  target_status="open"
   coord_set_item_values \
-    "$item_path" \
+    "$candidate" \
     "status=open" \
     "updated=$now" \
     "done=null" \
@@ -166,9 +171,9 @@ else
   message="Reject review $item_id"
 fi
 
-coord_set_current_pointers "$item_path" "$event_id" "$message_id"
+coord_set_current_pointers "$candidate" "$event_id" "$message_id"
 coord_append_item_event_message \
-  "$item_path" \
+  "$candidate" \
   "$event_id" \
   "$event_type" \
   "$now" \
@@ -176,6 +181,9 @@ coord_append_item_event_message \
   "$role" \
   "$message_id" \
   "$result"
+item_path="$(coord_publish_item_candidate "$candidate" "$item_path" "$target_status" "$force")"
+rm -f "$candidate"
+trap - EXIT
 
 git add "$item_path"
 if coord_git_has_staged_changes; then

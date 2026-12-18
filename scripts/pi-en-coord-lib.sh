@@ -1068,7 +1068,7 @@ coord_repo_path() {
   realpath -m --relative-to="$(pwd -P)" "$path" 2>/dev/null || printf '%s\n' "$path"
 }
 
-coord_move_issue_item_to_status() {
+coord_issue_item_target_path() {
   local item_path target_status target_path
   item_path="$1"
   target_status="$2"
@@ -1101,6 +1101,27 @@ coord_move_issue_item_to_status() {
       ;;
   esac
 
+  printf '%s\n' "$target_path"
+}
+
+coord_issue_item_status_dir() {
+  local item_path
+  item_path="$1"
+  case "$item_path" in
+    issues/open/*|*/issues/open/*) printf 'open\n' ;;
+    issues/blocked/*|*/issues/blocked/*) printf 'blocked\n' ;;
+    issues/done/*|*/issues/done/*) printf 'done\n' ;;
+    issues/closed/*|*/issues/closed/*) printf 'closed\n' ;;
+    *) printf '\n' ;;
+  esac
+}
+
+coord_move_issue_item_to_status() {
+  local item_path target_status target_path
+  item_path="$1"
+  target_status="$2"
+  target_path="$(coord_issue_item_target_path "$item_path" "$target_status")"
+
   if [ "$target_path" != "$item_path" ]; then
     mkdir -p "$(dirname "$target_path")"
     if git ls-files --error-unmatch -- "$item_path" >/dev/null 2>&1; then
@@ -1111,6 +1132,177 @@ coord_move_issue_item_to_status() {
     item_path="$target_path"
   fi
 
+  printf '%s\n' "$item_path"
+}
+
+coord_candidate_has_history() {
+  grep -Eq '^(current|events|messages):' "$1"
+}
+
+coord_candidate_has_body() {
+  awk '
+    /^body:[ \t\r\f\v]*\|-/ { body = 1; next }
+    {
+      if ($0 != "" && $0 !~ /^[ \t\r\f\v]/) { body = 0; next }
+      if (body && $0 ~ /[^ \t\r\f\v]/) { found = 1 }
+    }
+    END { exit(found ? 0 : 1) }
+  ' "$1"
+}
+
+# Narrow Bash/Awk guard used before publishing a lifecycle or scaffold
+# candidate. It covers the affected record's required metadata, testability
+# declaration, status/path consistency, and issue history fields without a
+# global index or test scan. Full lint remains authoritative for duplicate
+# IDs, orphan tests, cross-repo and design checks, and required evidence, so a
+# record accepted here can still fail a later full lint (for example after
+# --force).
+coord_validate_item_candidate() {
+  local file intended_rel id type status canonical testable note code
+  local expected_code dir_status generated_id
+
+  file="$1"
+  intended_rel="${2:-}"
+  [ -f "$file" ] || coord_die "candidate record is not readable: $file"
+  [ -n "$intended_rel" ] || intended_rel="$(coord_repo_path "$file")"
+
+  id="$(coord_item_value "$file" id || true)"
+  type="$(coord_item_value "$file" type || true)"
+  status="$(coord_item_value "$file" status || true)"
+  testable="$(coord_item_value "$file" testable || true)"
+  note="$(coord_item_value "$file" testability_note || true)"
+
+  [ -n "$(coord_trim "$id")" ] || coord_die "candidate record is missing id"
+  [ -n "$(coord_trim "$type")" ] || coord_die "candidate record is missing type"
+  [ -n "$(coord_trim "$status")" ] || coord_die "candidate record is missing status"
+
+  if grep -Eq '^issue_type:' "$file"; then
+    coord_die "candidate record uses legacy issue_type metadata; use category"
+  fi
+
+  canonical="$(coord_item_type_canonical "$type")"
+  if [ "$canonical" = "requirement" ]; then
+    coord_die "candidate record uses removed generic requirement type"
+  fi
+
+  # Generated IDs are new-format records and must be complete. Legacy IDs are
+  # a supported format: missing newer fields are tolerated here, while values
+  # that are present are still validated. Full lint remains authoritative.
+  generated_id=0
+  if printf '%s' "$id" | grep -Eq '^[A-Z0-9]+-[A-Z0-9]{1,4}-[0-9]{8}-[0-9]{6}-[0-9]{3}$'; then
+    generated_id=1
+    code="$(printf '%s' "$id" | cut -d- -f2)"
+    expected_code="$(coord_item_type_code "$type")"
+    if [ "$code" != "$expected_code" ]; then
+      coord_die "candidate id type code $code does not match type $type ($expected_code)"
+    fi
+  fi
+
+  if [ -z "$(coord_trim "$testable")" ]; then
+    if [ "$generated_id" = "1" ]; then
+      coord_die "candidate record must declare testable: yes or testable: no"
+    fi
+  else
+    case "$(printf '%s' "$testable" | tr '[:upper:]' '[:lower:]')" in
+      yes|true|1)
+        ;;
+      no|false|0)
+        if [ -z "$(coord_trim "$note")" ]; then
+          coord_die "candidate record has testable: no but no testability_note"
+        fi
+        ;;
+      *)
+        coord_die "candidate record must declare testable: yes or testable: no"
+        ;;
+    esac
+  fi
+
+  case "$canonical" in
+    issue)
+      case "$intended_rel" in
+        issues/open/*|*/issues/open/*) dir_status="open" ;;
+        issues/blocked/*|*/issues/blocked/*) dir_status="blocked" ;;
+        issues/done/*|*/issues/done/*) dir_status="done" ;;
+        issues/closed/*|*/issues/closed/*) dir_status="closed" ;;
+        *) coord_die "candidate issue is not under a valid issues status directory: $intended_rel" ;;
+      esac
+      if [ "$status" != "$dir_status" ] \
+        && ! { [ "$dir_status" = "open" ] && [ "$status" = "claimed" ]; }; then
+        coord_die "candidate status $status does not match issues/$dir_status"
+      fi
+      if [ "$status" = "closed" ]; then
+        if ! coord_item_flag_true "$file" reviewed; then
+          coord_die "candidate is closed but reviewed is not true"
+        fi
+        if ! coord_item_flag_true "$file" verified; then
+          coord_die "candidate is closed but verified is not true"
+        fi
+      fi
+      if [ "$generated_id" = "1" ]; then
+        if ! grep -Eq '^current:' "$file"; then
+          coord_die "candidate issue is missing current history pointer"
+        fi
+        if ! grep -Eq '^events:' "$file"; then
+          coord_die "candidate issue is missing events history"
+        fi
+        if ! grep -Eq '^messages:' "$file"; then
+          coord_die "candidate issue is missing messages history"
+        fi
+      fi
+      ;;
+    todo)
+      case "$intended_rel" in
+        todos/*) ;;
+        *) coord_die "candidate todo item must live under the root todos directory: $intended_rel" ;;
+      esac
+      if ! coord_candidate_has_body "$file"; then
+        coord_die "candidate todo item is missing non-empty top-level body"
+      fi
+      if coord_candidate_has_history "$file"; then
+        coord_die "candidate todo item must not contain top-level history"
+      fi
+      ;;
+    functional-requirement|quality-requirement|constraint-requirement)
+      case "$intended_rel" in
+        requirements/*) ;;
+        *) coord_die "candidate requirement item must live under the root requirements directory: $intended_rel" ;;
+      esac
+      if ! coord_candidate_has_body "$file"; then
+        coord_die "candidate requirement item is missing non-empty top-level body"
+      fi
+      if coord_candidate_has_history "$file"; then
+        coord_die "candidate requirement item must not contain top-level history"
+      fi
+      ;;
+  esac
+}
+
+# Publish a mutated candidate only after the guard accepts it. The original
+# record is not moved or edited before validation, so a rejected candidate
+# leaves item contents, paths, and the index unchanged.
+coord_publish_item_candidate() {
+  local candidate item_path target_status force target_path
+  candidate="$1"
+  item_path="$2"
+  target_status="$3"
+  force="${4:-0}"
+
+  target_path="$(coord_issue_item_target_path "$item_path" "$target_status")"
+  if [ "$force" != "1" ]; then
+    coord_validate_item_candidate "$candidate" "$target_path"
+  fi
+
+  if [ "$target_path" != "$item_path" ]; then
+    mkdir -p "$(dirname "$target_path")"
+    if git ls-files --error-unmatch -- "$item_path" >/dev/null 2>&1; then
+      git mv "$item_path" "$target_path"
+    else
+      mv "$item_path" "$target_path"
+    fi
+    item_path="$target_path"
+  fi
+
+  cat "$candidate" >"$item_path"
   printf '%s\n' "$item_path"
 }
 

@@ -310,6 +310,10 @@ if [ -e "$path" ]; then
   coord_die "item already exists: $path"
 fi
 
+candidate="$(mktemp "${TMPDIR:-/tmp}/pi-en-coord-candidate.XXXXXX")" \
+  || coord_die "failed to create temporary candidate"
+trap 'rm -f "$candidate"' EXIT
+
 requirement_metadata=""
 case "$item_type" in
   functional-requirement|quality-requirement|constraint-requirement)
@@ -352,7 +356,7 @@ esac
 
 case "$item_type" in
   functional-requirement|quality-requirement|constraint-requirement|requirement|todo)
-    cat >"$path" <<EOF_ITEM
+    cat >"$candidate" <<EOF_ITEM
 schema: coordination-item/v1
 id: $item_id
 type: $item_type
@@ -381,7 +385,7 @@ body: |-
 EOF_ITEM
     ;;
   *)
-    cat >"$path" <<EOF_ITEM
+    cat >"$candidate" <<EOF_ITEM
 schema: coordination-item/v1
 id: $item_id
 type: $item_type
@@ -426,5 +430,9 @@ EOF_ITEM
     ;;
 esac
 
+coord_validate_item_candidate "$candidate" "$path"
+cat "$candidate" >"$path"
+rm -f "$candidate"
+trap - EXIT
 coord_note "created item: $path by $actor"
 printf '%s\n' "$path"

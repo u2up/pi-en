@@ -171,19 +171,24 @@ actor="$(coord_effective_actor "$agent_id" "$role")"
 event_id="$(coord_next_event_id "$item_path")"
 message_id="$(coord_message_id_for_event "$event_id")"
 
+candidate="$(mktemp "${TMPDIR:-/tmp}/pi-en-coord-candidate.XXXXXX")"
+trap 'rm -f "$candidate"' EXIT
+cp "$item_path" "$candidate"
+target_status="$(coord_issue_item_status_dir "$item_path")"
+[ -n "$target_status" ] || target_status="done"
 case "$action" in
   pass)
     [ -n "$result" ] || result="Verified."
     event_type="verified"
-    coord_set_item_values "$item_path" "verified=true" "updated=$now"
+    coord_set_item_values "$candidate" "verified=true" "updated=$now"
     message="Verify $item_id"
     ;;
   fail)
     [ -n "$result" ] || result="Verification failed; returned to open developer work."
     event_type="verification_failed"
-    item_path="$(coord_move_issue_item_to_status "$item_path" open)"
+    target_status="open"
     coord_set_item_values \
-      "$item_path" \
+      "$candidate" \
       "status=open" \
       "updated=$now" \
       "done=null" \
@@ -195,20 +200,20 @@ case "$action" in
     ;;
   block)
     event_type="verification_blocked"
-    coord_set_item_values "$item_path" "verification_blocked=true" "updated=$now"
+    coord_set_item_values "$candidate" "verification_blocked=true" "updated=$now"
     message="Block verification $item_id"
     ;;
   resume)
     [ -n "$result" ] || result="Verification resumed."
     event_type="verification_resumed"
-    coord_set_item_values "$item_path" "verification_blocked=false" "updated=$now"
+    coord_set_item_values "$candidate" "verification_blocked=false" "updated=$now"
     message="Resume verification $item_id"
     ;;
 esac
 
-coord_set_current_pointers "$item_path" "$event_id" "$message_id"
+coord_set_current_pointers "$candidate" "$event_id" "$message_id"
 coord_append_item_event_message \
-  "$item_path" \
+  "$candidate" \
   "$event_id" \
   "$event_type" \
   "$now" \
@@ -216,6 +221,9 @@ coord_append_item_event_message \
   "$role" \
   "$message_id" \
   "$result"
+item_path="$(coord_publish_item_candidate "$candidate" "$item_path" "$target_status" "$force")"
+rm -f "$candidate"
+trap - EXIT
 
 git add "$item_path"
 if coord_git_has_staged_changes; then
