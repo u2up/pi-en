@@ -98,6 +98,30 @@ assert_contains 'Prefer the sandbox-safe helper namespace over hand-editing' "$c
 assert_contains 'pien coord requirements generate --output REQUIREMENTS.md' "$context_file"
 assert_contains 'domain_generated_files' "$context_file"
 
+# The generated block must not ask for a routine full lint, and the rendered
+# context, canonical protocol, and bundled skill must agree on the
+# integration-gate policy.
+sync_protocol="$repo_root/pi-skill-templates/agent-coordination/SYNC_PROTOCOL.md"
+bundled_skill="$repo_root/pi-skill-templates/agent-coordination/SKILL.md"
+test_file_exists "$sync_protocol"
+test_file_exists "$bundled_skill"
+
+assert_not_contains 'before reporting completion' "$context_file"
+assert_not_contains 'pien coord lint --project-root .` before' "$context_file"
+
+for surface in "$context_file" "$sync_protocol" "$bundled_skill"; do
+  assert_contains 'integration gate' "$surface"
+  assert_contains 'focused' "$surface"
+  assert_contains 'read-only roles' "$surface"
+  assert_contains '--repo-id' "$surface"
+  assert_contains '--require-done-or-closed' "$surface"
+done
+
+assert_contains 'pien coord lint --project-root . --repo-id pi-en' "$sync_protocol"
+assert_contains 'pien coord rules upgrade --preview' "$sync_protocol"
+assert_contains 'do not yet validate local candidates' "$sync_protocol"
+assert_contains 'docs/SYNC_PROTOCOL.md' "$bundled_skill"
+
 run_bwrap "$coord_project" "$state" "$tmpdir/coord-capture-2" \
   PI_EN_BWRAP_COMMON_SYNC=missing \
   PI_EN_BWRAP_COMMON_AGENT_DIR="$common_dir"

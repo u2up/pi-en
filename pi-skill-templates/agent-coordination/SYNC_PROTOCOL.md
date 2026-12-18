@@ -67,17 +67,47 @@ git config pull.rebase true
 git config rebase.autoStash true
 ```
 
-## Recommended lint checks
+## Coordination lint policy
 
-When the project provides the Pi-en helper, run:
+Full coordination lint is an integration gate, not a routine role-cycle step.
+Cycles that changed no lint inputs and read-only roles run only their focused
+verification; do not run full lint before every role report.
+
+Lint inputs are:
+
+- coordination item records;
+- repo manifests and repo selection;
+- item-matched test paths and executable bits under `tests/items/`;
+- design `## Covers` tables;
+- coordination lint code and configuration.
+
+### Integration gate
+
+The owning integration maintainer runs full lint once per relevant integration
+candidate from the implementation checkout that owns the affected repo. For
+Pi-en that is:
 
 ```bash
-pi-en-coord-lint --coord-dir .pi-en/coordination --project-root .
+pien coord lint --project-root . --repo-id pi-en
 ```
 
-For release or handoff gates that require no active issue work, run:
+Use the equivalent repo id and checkout for another implementation repo.
+Match the coordination and implementation revisions being integrated, and use
+the owning checkout so repo-scoped item tests are checked in the correct tree.
+Where no CI job exists, this maintainer handoff is the documented gate.
+
+`--all-repos` keeps structural validation across registered repos, but it is
+not evidence that every implementation checkout's item tests pass. Only a
+selected `--repo-id` checks that checkout's test evidence.
+
+### Explicit full checks
+
+An explicit full check remains available, and `--require-done-or-closed` stays
+a separate strict release option:
 
 ```bash
+pi-en-coord-lint --coord-dir .pi-en/coordination --project-root . \
+  --repo-id pi-en
 pi-en-coord-lint --coord-dir .pi-en/coordination --project-root . \
   --require-done-or-closed
 ```
@@ -85,6 +115,24 @@ pi-en-coord-lint --coord-dir .pi-en/coordination --project-root . \
 The lint helper checks issue status-directory consistency, closed item review
 and verification flags, new-format ID/type consistency, `testable` metadata,
 and item-matched test script linkage.
+
+Coordination lifecycle helpers do not yet validate local candidates before
+changing items; PIEN-ISS-20261218-184008-001 adds that guard. Until it lands,
+keep full lint as the authoritative validation path for item metadata.
+
+### Updating installed rules
+
+Installed rule files are defaults copied by `pi-en-coord-init`; the rules
+committed in the coordination repository remain authoritative. Update
+installed templates explicitly and never overwrite project rules silently:
+
+```bash
+pien coord rules upgrade --preview
+pien coord rules upgrade
+```
+
+Preview is read-only. Apply requires a clean worktree and commits any template
+changes in the coordination repository. No CI vendor dependency is involved.
 
 ## Conflict handling
 

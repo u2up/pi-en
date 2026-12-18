@@ -149,15 +149,22 @@ tests/items/requirements/<item-id>.sh
 tests/items/todos/<item-id>.sh
 ```
 
-Verification messages should record exact commands and results. When available,
-run this from the project root to check item metadata and test linkage:
+Verification messages should record exact commands and results. Run only the
+focused checks the item needs; do not run a full `pien coord lint` as a routine
+role-cycle step for read-only roles or no-change cycles. Full coordination lint
+is the integration gate: the owning integration maintainer runs it once per
+relevant integration candidate from the owning implementation checkout, for
+example:
 
 ```bash
-pi-en-coord-lint --coord-dir "${PI_EN_COORD_DIR:-.pi-en/coordination}" --project-root .
+pien coord lint --coord-dir "${PI_EN_COORD_DIR:-.pi-en/coordination}" \
+  --project-root . --repo-id pi-en
 ```
 
-Use `--require-done-or-closed` for release gates that require all issue items
-to be done or closed.
+An explicit `pien coord lint` remains the full authoritative check, and
+`--require-done-or-closed` remains the separate strict release option. The
+coordination `docs/SYNC_PROTOCOL.md` carries the canonical policy, including
+lint inputs and explicit installed-rule upgrades.
 
 ## Safety rules
 

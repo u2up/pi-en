@@ -447,8 +447,14 @@ structure or generated outputs when the helpers are available:
 - \`pien coord requirements generate --output REQUIREMENTS.md\` and
   \`pien coord requirements coverage --output REQUIREMENTS_COVERAGE.md\` for
   generated domain requirement views that this implementation repo commits.
-- \`pien coord lint --project-root .\` before reporting completion when
-  practical.
+- Run only the focused checks your item needs; do not run a full
+  \`pien coord lint\` as a routine step for read-only roles or no-change
+  cycles. Full lint is the integration gate: the owning maintainer runs it
+  once per relevant integration candidate with \`--repo-id\` after lint
+  inputs (item records, manifests or repo selection, item-test paths or
+  executable bits, design covers, lint code or configuration) change. An
+  explicit \`pien coord lint\` remains the full check, and
+  \`--require-done-or-closed\` remains a separate strict release option.
 
 For generated domain files, update the coordination requirement items first,
 then check the current repo manifest at
