@@ -192,11 +192,17 @@ locale_fixture() (
   printf 'body: |-\n  %s\n' "$space" >>"$file"
   run whitespace-only-body
   cp "$tmp/header" "$file"
+  printf 'body: |-\n%sother: Example\n' "$space" >>"$file"
+  run body-followed-by-other-key
+  cp "$tmp/header" "$file"
   printf 'body: |-\n  Fixture.\nsource_refs:\n  - %s\n' "$space" >>"$file"
   run whitespace-only-source-ref
   cp "$tmp/header" "$file"
   printf 'body: |-\n  Fixture.\nrelated_behaviors: [%s%s]\n' "$behavior" "$space" >>"$file"
   run flow-ref-with-space
+  cp "$tmp/header" "$file"
+  printf 'body: |-\n  Fixture.\nrelated_behaviors:%s[%s]\n' "$space" "$behavior" >>"$file"
+  run flow-header-with-space
   cp "$tmp/header" "$file"
   printf 'body: |-\n  Imported%sfrom example.\n' "$space" >>"$file"
   run import-marker-with-space
@@ -207,6 +213,9 @@ locale_fixture() (
     "$space" "$space" "$space" "$behavior" "$space" >>"$file"
   run structural-whitespace-and-block-comment
   cp "$tmp/header" "$file"
+  printf 'body: |-\n  Fixture.\nrelated_behaviors:\n  - %s%s# comment\n' "$behavior" "$space" >>"$file"
+  run block-comment-with-space
+  cp "$tmp/header" "$file"
   printf 'body: |-\n  Fixture.\nrelated_behaviors:%s[\n%s%s, # comment\n%s]\n' \
     "$space" "$space" "$behavior" "$space" >>"$file"
   run empty-flow-entry
@@ -216,6 +225,20 @@ locale_fixture() (
   cp "$tmp/header" "$file"
   printf 'body: |-\n  Fixture.\nrelated_behaviors:\n%s\n  - %s\n' "$space" "$behavior" >>"$file"
   run block-non-entry-with-space
+)
+
+mixed_tools_fixture() (
+  # Make awk byte-oriented as on BusyBox, without requiring BusyBox to run
+  # the test. The other tools retain the requested UTF-8 locale.
+  COORD_LINT_TEST_HOST_AWK="$(command -v awk)"
+  export COORD_LINT_TEST_HOST_AWK
+  mkdir -p "$tmp/byte-awk"
+  cat >"$tmp/byte-awk/awk" <<'SH'
+#!/usr/bin/env bash
+LC_ALL=C exec "$COORD_LINT_TEST_HOST_AWK" "$@"
+SH
+  chmod +x "$tmp/byte-awk/awk"
+  PATH="$tmp/byte-awk:$PATH" locale_fixture "$@"
 )
 
 byte_fixture() (
@@ -312,6 +335,7 @@ case "${1:-}" in
   --transcript) transcript "$fixture"; exit ;;
   --byte-transcript) byte_fixture "$fixture" "${3:-C}"; exit ;;
   --locale-transcript) locale_fixture "$fixture" "${3:-C.utf8}"; exit ;;
+  --mixed-tools-transcript) mixed_tools_fixture "$fixture" "${3:-C.utf8}"; exit ;;
   --case-transcript) case_fixture "$fixture" "${3:-C.utf8}"; exit ;;
   --collation-transcript) collation_fixture "$fixture" "${3:-en_US.UTF-8}"; exit ;;
 esac
@@ -331,7 +355,8 @@ diff -u "$tmp/expected-bytes" "$tmp/actual"
 utf8_locale=''
 for candidate in "${COORD_LINT_TEST_UTF8_LOCALE:-}" C.utf8 C.UTF-8 en_US.UTF-8; do
   [ -n "$candidate" ] || continue
-  if printf '\343\200\200\n' | LC_ALL="$candidate" grep -xq '[[:space:]]'; then
+  if printf '\343\200\200\n' | LC_ALL="$candidate" grep -xq '[[:space:]]' &&
+     [ "$(printf '\343\200\200\n' | LC_ALL="$candidate" sed 's/^[[:space:]]*$/space/')" = space ]; then
     utf8_locale="$candidate"
     break
   fi
@@ -341,10 +366,16 @@ diff -u "$repo_root/tests/fixtures/coord-lint-locale-c.txt" "$tmp/actual"
 if [ -n "$utf8_locale" ]; then
   byte_fixture "$fixture" "$utf8_locale" >"$tmp/actual"
   diff -u "$tmp/expected-bytes" "$tmp/actual"
+  locale_golden=coord-lint-locale-mixed-tools.txt
+  if [ "$(printf '\343\200\200\n' | LC_ALL="$utf8_locale" awk '/^[[:space:]]+$/ { print "space" }')" = space ]; then
+    locale_golden=coord-lint-locale-utf8.txt
+  fi
   locale_fixture "$fixture" "$utf8_locale" >"$tmp/actual"
-  diff -u "$repo_root/tests/fixtures/coord-lint-locale-utf8.txt" "$tmp/actual"
+  diff -u "$repo_root/tests/fixtures/$locale_golden" "$tmp/actual"
+  mixed_tools_fixture "$fixture" "$utf8_locale" >"$tmp/actual"
+  diff -u "$repo_root/tests/fixtures/coord-lint-locale-mixed-tools.txt" "$tmp/actual"
 else
-  printf 'SKIP: no UTF-8 locale recognizes U+3000 as POSIX whitespace\n' >&2
+  printf 'SKIP: no UTF-8 locale where grep and sed see U+3000 as POSIX whitespace\n' >&2
 fi
 
 case_fixture "$fixture" C >"$tmp/actual"
@@ -401,4 +432,9 @@ PATH="$tmp/no-node" "$prefix/bin/pi-en-coord-lint" --help >/dev/null
 PATH="$prefix/bin:$PATH" "$prefix/bin/pien" coord lint --coord-dir "$coord" --project-root . >"$tmp/out" 2>"$tmp/err"
 grep -Fxq 'pi-en-coord-lint: ok (6 item(s), 1 warning(s))' "$tmp/out"
 grep -Fxq 'pi-en-coord-lint: WARN: issues/open/old-issue.yml uses root issues/ during repo-scope migration' "$tmp/err"
+if [ -n "$utf8_locale" ]; then
+  cd "$repo_root"
+  mixed_tools_fixture "$prefix/bin/pi-en-coord-lint" "$utf8_locale" >"$tmp/actual"
+  diff -u "$repo_root/tests/fixtures/coord-lint-locale-mixed-tools.txt" "$tmp/actual"
+fi
 printf 'coordination lint parity and non-Nix installation passed\n'

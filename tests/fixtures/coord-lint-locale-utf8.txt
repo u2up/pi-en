@@ -13,6 +13,10 @@ stdout:
 stderr:
 pi-en-coord-lint: FAIL: requirements/one.yaml requirement item is missing non-empty top-level body
 pi-en-coord-lint: 1 failure(s), 0 warning(s), 1 item(s) checked
+[body-followed-by-other-key] exit=0
+stdout:
+pi-en-coord-lint: ok (1 item(s), 0 warning(s))
+stderr:
 [whitespace-only-source-ref] exit=1
 stdout:
 stderr:
@@ -22,12 +26,20 @@ pi-en-coord-lint: 1 failure(s), 0 warning(s), 1 item(s) checked
 stdout:
 pi-en-coord-lint: ok (1 item(s), 0 warning(s))
 stderr:
+[flow-header-with-space] exit=0
+stdout:
+pi-en-coord-lint: ok (1 item(s), 0 warning(s))
+stderr:
 [import-marker-with-space] exit=1
 stdout:
 stderr:
 pi-en-coord-lint: FAIL: requirements/one.yaml is an imported requirement but has no source_refs entries
 pi-en-coord-lint: 1 failure(s), 0 warning(s), 1 item(s) checked
 [structural-whitespace-and-block-comment] exit=0
+stdout:
+pi-en-coord-lint: ok (1 item(s), 0 warning(s))
+stderr:
+[block-comment-with-space] exit=0
 stdout:
 pi-en-coord-lint: ok (1 item(s), 0 warning(s))
 stderr:

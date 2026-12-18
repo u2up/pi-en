@@ -91,3 +91,16 @@ v22.20.0, GNU Bash 5.2.37, `LC_ALL=C`, x86_64 Linux 7.0.0-44-generic,
 Intel Core i7-11850H). Candidate Git blobs, script first and scanner
 second: `fb85898f1899ccff60004ad9e3e828028543d1f6` and
 `c8ba6619e76a640054bd13b9f15fca9c1ed386ac`.
+
+Use `--mixed-tools-transcript` to compare byte-oriented awk with UTF-8
+sed and grep. It runs awk in the C locale without changing the other
+commands' locale. `coord-lint-locale-mixed-tools.txt` was captured from
+`d3254ca` and also matches `--locale-transcript` with BusyBox 1.37.0 awk,
+GNU sed 4.9, and GNU grep 3.11 in `C.utf8`. The item test checks both
+checkout and non-Nix installed entrypoints against this transcript.
+
+With separate awk and sed whitespace batches, the public uncached
+benchmark with coverage took 0.212, 0.201, and 0.198 s (553 items and
+362 tests, Node v22.20.0, GNU Bash 5.2.37, `LC_ALL=C`, x86_64 Linux
+7.0.0-44-generic, Intel Core i7-11850H). Candidate scanner Git blob:
+`e49428480ab9da74e96686ac002f9bd861c4b374`.

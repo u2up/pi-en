@@ -160,23 +160,25 @@ function unquote(value) {
   if (value.length >= 2 && value.startsWith('"') && value.endsWith('"')) return value.slice(1, -1);
   return value;
 }
-function topLevelFields(lines) {
+function topLevelFields(lines, awkSpace) {
   const fields = new Map();
   lines.forEach((line, i) => {
     const match = /^([^:]+):(.*)$/s.exec(line);
     if (match && !asciiSpace.test(match[1][0]) && !fields.has(match[1])) {
-      fields.set(match[1], { value: match[2].replace(/^[ \t\r\f\v]+/, ''), line: i });
+      const start = match[1].length + 1;
+      const syntax = (awkSpace.get(line) ?? line).slice(start);
+      fields.set(match[1], { value: match[2].slice(syntax.match(leadingSpace)[0].length), line: i });
     }
   });
   return fields;
 }
-function scalarFields(lines, frontmatterOnly = false) {
+function scalarFields(lines, awkSpace, frontmatterOnly) {
   // Match coord_item_value/coord_frontmatter_value, not general YAML: plain
   // top-level keys, or the initial --- block, first occurrence wins. Keep
   // literal inline comments and double-quoted escapes in scalar values.
-  if (lines[0] !== '---') return topLevelFields(frontmatterOnly ? [] : lines);
+  if (lines[0] !== '---') return topLevelFields(frontmatterOnly ? [] : lines, awkSpace);
   const end = lines.indexOf('---', 1);
-  return topLevelFields(lines.slice(1, end === -1 ? undefined : end));
+  return topLevelFields(lines.slice(1, end === -1 ? undefined : end), awkSpace);
 }
 
 const types = new Map([
@@ -246,11 +248,12 @@ function bool(value) {
 }
 const inactive = status => status === 'closed' || status === 'superseded';
 
-// Run the structural regexes on a byte-aligned view of each line. Mark POSIX
-// whitespace in one sed batch, then replace each run with the same number of
-// ASCII spaces as its byte length. Offsets still index the raw input, so list
-// entries can be diagnosed verbatim (including bytes invalid in the locale).
-function localeSpaceLines(records) {
+// Use separate byte-aligned whitespace views for the original awk and sed
+// checks: on non-Nix hosts, the two tools may classify U+3000 differently.
+// Each tool marks all distinct non-ASCII lines in one batch. Replace the
+// marked runs with ASCII spaces of the same byte length so offsets still
+// index raw input and list entries can be diagnosed verbatim.
+function localeSpaceLines(records, tool) {
   const lines = new Set();
   if (!cLocale('LC_CTYPE')) {
     for (const record of records) {
@@ -260,11 +263,14 @@ function localeSpaceLines(records) {
     }
   }
   if (!lines.size) return new Map();
-  // Escape existing NULs so they cannot be confused with the sed markers.
-  const mark = String.raw`s/\x00/\x00r/g; s/[[:space:]]+/\x00s&\x00e/g`;
-  const marked = sedLines([...lines], mark, 5);
-  return new Map([...lines].map((line, i) => [line, marked[i].replace(/\0r|\0s([^\0]*)\0e/g,
-    (_match, run) => run === undefined ? '\0' : ' '.repeat(run.length))]));
+  const raw = [...lines];
+  // Protect the marker byte and NUL (some awks split records on NUL).
+  const input = raw.map(line => line.replace(/[\0\x01]/g, char => char === '\0' ? '\x01n' : '\x01r'));
+  const marked = tool === 'awk'
+    ? transformLines(input, 'awk', [String.raw`{ gsub(/[[:space:]]+/, "\001s&\001e"); print }`], 5)
+    : sedLines(input, 's/[[:space:]]+/\x01s&\x01e/g', 5);
+  return new Map(raw.map((line, i) => [line, marked[i].replace(/\x01([nr])|\x01s([^\x01]*)\x01e/g,
+    (_match, escaped, run) => escaped ? (escaped === 'n' ? '\0' : '\x01') : ' '.repeat(run.length))]));
 }
 function hasBody(lines) {
   let body = false;
@@ -299,21 +305,29 @@ function splitView(view, separator) {
     return piece;
   });
 }
-function relatedBehaviors(lines, syntaxLines, field) {
+function relatedBehaviors(lines, awkLines, sedSpace, field) {
   if (!field) return { refs: [] };
-  const viewAt = i => ({ raw: lines[i], syntax: syntaxLines[i] });
-  const stripComment = (view, flow) => sliceView(view, 0,
-    view.syntax.search(flow ? /^#|[ \t\r\f\v]+#|$/ : /[ \t\r\f\v]+#|$/));
+  const sedViewAt = i => ({ raw: lines[i], syntax: sedSpace.get(lines[i]) ?? lines[i] });
   const keyEnd = 'related_behaviors:'.length;
-  const first = sliceView(viewAt(field.line), keyEnd);
-  const start = sliceView(first, first.syntax.match(leadingSpace)[0].length);
-  let flow = [start];
-  if (start.syntax.startsWith('[') && !start.syntax.includes(']')) {
-    const close = syntaxLines.findIndex((line, i) => i > field.line && line.includes(']'));
-    if (close === -1) flow = [];
-    else for (let i = field.line + 1; i <= close; i++) flow.push(viewAt(i));
+  const valueOffset = line => keyEnd + line.slice(keyEnd).match(leadingSpace)[0].length;
+  const header = sedViewAt(field.line);
+  const first = sliceView(header, valueOffset(header.syntax));
+  let flow = [first];
+  if (first.syntax.startsWith('[')) {
+    // sed detects the list, but awk collects it (even on a single line).
+    // They need not agree on which headers have a bracket after whitespace.
+    flow = [];
+    let start = -1;
+    for (let i = 0; i < awkLines.length; i++) {
+      const line = awkLines[i];
+      if (/^related_behaviors:[ \t\r\f\v]*\[/.test(line)) start = i;
+      if (start === -1 || !line.includes(']')) continue;
+      flow.push(sliceView(sedViewAt(start), valueOffset(awkLines[start])));
+      for (let j = start + 1; j <= i; j++) flow.push(sedViewAt(j));
+      break;
+    }
   }
-  const stripped = joinViews(flow.map(view => stripComment(view, true)), '\n');
+  const stripped = joinViews(flow.map(view => sliceView(view, 0, view.syntax.search(/^#|[ \t\r\f\v]+#|$/))), '\n');
   const value = sliceView(stripped, 0, stripped.syntax.search(/\n*$/));
   let entries;
   if (value.syntax && value.syntax !== '[]') {
@@ -327,7 +341,7 @@ function relatedBehaviors(lines, syntaxLines, field) {
     entries = [];
     let inList = false;
     for (let i = 0; i < lines.length; i++) {
-      const line = syntaxLines[i];
+      const line = awkLines[i];
       if (/^related_behaviors:[ \t\r\f\v]*(#.*)?$/s.test(line)) {
         inList = true;
         continue;
@@ -335,9 +349,14 @@ function relatedBehaviors(lines, syntaxLines, field) {
       if (/^[^ \t\r\f\v#]/.test(line)) inList = false;
       if (!inList) continue;
       const entry = /^[ \t\r\f\v]*-[ \t\r\f\v]*/.exec(line);
-      if (entry) entries.push(stripComment(sliceView(viewAt(i), entry[0].length), false));
+      if (entry) {
+        const start = entry[0].length;
+        const end = start + line.slice(start).search(/[ \t\r\f\v]+#|$/);
+        entries.push(sliceView(sedViewAt(i), start, end));
+        continue;
+      }
       // awk's default NF only uses space and tab as field separators here.
-      else if (/[^ \t]/.test(lines[i]) && !/^[ \t\r\f\v]*#/.test(line)) {
+      if (/[^ \t]/.test(lines[i]) && !/^[ \t\r\f\v]*#/.test(line)) {
         return { problem: 'related_behaviors must contain only list entries' };
       }
     }
@@ -354,7 +373,7 @@ function relatedBehaviors(lines, syntaxLines, field) {
   }) };
 }
 
-function readRecord(file, manifest = false) {
+function readRecord(file) {
   let lines = [];
   let readError;
   try {
@@ -362,9 +381,12 @@ function readRecord(file, manifest = false) {
   } catch (error) {
     readError = error.code;
   }
-  const fields = topLevelFields(lines);
-  const scalars = manifest || lines[0] === '---' ? scalarFields(lines, manifest) : fields;
-  return { file, lines, fields, scalars, readError };
+  return { file, lines, readError };
+}
+function parseFields(record, awkSpace, manifest = false) {
+  const { lines } = record;
+  record.fields = topLevelFields(lines, awkSpace);
+  record.scalars = manifest || lines[0] === '---' ? scalarFields(lines, awkSpace, manifest) : record.fields;
 }
 function normalizeScalars(records) {
   const values = new Set(['']);
@@ -387,9 +409,9 @@ function normalizeScalars(records) {
   };
 }
 const caseFields = ['type', 'testable', 'reviewed', 'verified'];
-function readItem(record, scalar, spaceLines, lower, typeFacts) {
+function readItem(record, scalar, awkSpace, sedSpace, lower, typeFacts) {
   const { file, lines, fields, readError } = record;
-  const syntaxLines = spaceLines.size ? lines.map(line => spaceLines.get(line) ?? line) : lines;
+  const awkLines = awkSpace.size ? lines.map(line => awkSpace.get(line) ?? line) : lines;
   const get = name => scalar.get(record, name);
   const type = get('type');
   const facts = typeFacts.get(lower.get(type));
@@ -405,9 +427,9 @@ function readItem(record, scalar, spaceLines, lower, typeFacts) {
     kind: get('requirement_kind'), domain: get('domain'),
     stem: baseName(file).replace(/\.yaml$/, '').replace(/\.yml$/, ''),
     repo: /^repos\/([^/]+)\//.exec(file)?.[1],
-    fields, hasBody: hasBody(syntaxLines),
-    importLines: requirement && !hasSourceRefs(syntaxLines) ? lines : [],
-    behaviors: relatedBehaviors(lines, syntaxLines, fields.get('related_behaviors')),
+    fields, hasBody: hasBody(awkLines),
+    importLines: requirement && !hasSourceRefs(awkLines) ? lines : [],
+    behaviors: relatedBehaviors(lines, awkLines, sedSpace, fields.get('related_behaviors')),
   };
 }
 function indexItems(items, scalar, generatedIds) {
@@ -568,22 +590,26 @@ for (const removed of ['WORKSPACE.md', 'workspace', 'projects']) {
 const manifestRecords = new Map();
 for (const dir of repos) {
   const file = `${dir}/REPO.md`;
-  if (isFile(file)) manifestRecords.set(dir, readRecord(file, true));
+  if (isFile(file)) manifestRecords.set(dir, readRecord(file));
 }
 const itemRecords = files.map(file => readRecord(file));
-const scalar = normalizeScalars([...manifestRecords.values(), ...itemRecords]);
+const records = [...manifestRecords.values(), ...itemRecords];
+const awkSpace = localeSpaceLines(records, 'awk');
+for (const record of manifestRecords.values()) parseFields(record, awkSpace, true);
+for (const record of itemRecords) parseFields(record, awkSpace);
+const scalar = normalizeScalars(records);
 const repoNames = repos.map(baseName);
 for (const record of manifestRecords.values()) repoNames.push(scalar.get(record, 'repo_id'));
 // Match coord_repo_id_is_valid's extra restrictions as well as its ERE.
 const repoIds = matchingLines(repoNames.filter(id =>
   !id.includes('..') && !id.startsWith('.') && !id.endsWith('-') && !/[\/\n]/.test(id)), repoId);
 for (const dir of repos) validateManifest(dir, manifestRecords.get(dir), scalar, repoIds);
-const spaceLines = localeSpaceLines(itemRecords);
+const sedSpace = localeSpaceLines(itemRecords.filter(record => record.fields.has('related_behaviors')), 'sed');
 const caseValues = [...new Set(itemRecords.flatMap(record => caseFields.map(name => scalar.get(record, name))))];
 const lowered = recaseLines(caseValues, false);
 const lower = new Map(caseValues.map((value, i) => [value, lowered[i]]));
 const typeFacts = normalizeTypes(itemRecords.map(record => lower.get(scalar.get(record, 'type'))));
-const items = itemRecords.map(record => readItem(record, scalar, spaceLines, lower, typeFacts));
+const items = itemRecords.map(record => readItem(record, scalar, awkSpace, sedSpace, lower, typeFacts));
 const generatedIds = matchingLines(items.flatMap(item => [item.id, item.key]), generatedId);
 const behaviorIds = matchingLines(items.flatMap(item => item.behaviors.refs ?? []), behaviorId);
 const importMarkers = matchingLines(items.flatMap(item => item.importLines), importMarker, posixImportMarker);

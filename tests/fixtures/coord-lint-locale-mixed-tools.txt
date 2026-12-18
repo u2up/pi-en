@@ -1,0 +1,64 @@
+[duplicate-with-ideographic-space] exit=1
+stdout:
+stderr:
+pi-en-coord-lint: FAIL: requirements/2.yaml duplicates active requirement_key RQ-001
+pi-en-coord-lint: 1 failure(s), 0 warning(s), 2 item(s) checked
+[quoted-blank-note] exit=1
+stdout:
+stderr:
+pi-en-coord-lint: FAIL: requirements/2.yaml has testable: no but no testability_note
+pi-en-coord-lint: 1 failure(s), 0 warning(s), 2 item(s) checked
+[whitespace-only-body] exit=0
+stdout:
+pi-en-coord-lint: ok (1 item(s), 0 warning(s))
+stderr:
+[body-followed-by-other-key] exit=1
+stdout:
+stderr:
+pi-en-coord-lint: FAIL: requirements/one.yaml requirement item is missing non-empty top-level body
+pi-en-coord-lint: 1 failure(s), 0 warning(s), 1 item(s) checked
+[whitespace-only-source-ref] exit=0
+stdout:
+pi-en-coord-lint: ok (1 item(s), 0 warning(s))
+stderr:
+[flow-ref-with-space] exit=0
+stdout:
+pi-en-coord-lint: ok (1 item(s), 0 warning(s))
+stderr:
+[flow-header-with-space] exit=1
+stdout:
+stderr:
+pi-en-coord-lint: FAIL: requirements/one.yaml related_behaviors entry has invalid BHV ID shape:<SP>
+pi-en-coord-lint: 1 failure(s), 0 warning(s), 1 item(s) checked
+[import-marker-with-space] exit=1
+stdout:
+stderr:
+pi-en-coord-lint: FAIL: requirements/one.yaml is an imported requirement but has no source_refs entries
+pi-en-coord-lint: 1 failure(s), 0 warning(s), 1 item(s) checked
+[structural-whitespace-and-block-comment] exit=1
+stdout:
+stderr:
+pi-en-coord-lint: FAIL: requirements/one.yaml related_behaviors entry has invalid BHV ID shape:<SP>
+pi-en-coord-lint: FAIL: requirements/one.yaml requirement item is missing non-empty top-level body
+pi-en-coord-lint: FAIL: requirements/one.yaml is an imported requirement but has no source_refs entries
+pi-en-coord-lint: 3 failure(s), 0 warning(s), 1 item(s) checked
+[block-comment-with-space] exit=1
+stdout:
+stderr:
+pi-en-coord-lint: FAIL: requirements/one.yaml related_behaviors entry has invalid BHV ID shape: FIX-BHV-20260101-000000-001　# comment
+pi-en-coord-lint: 1 failure(s), 0 warning(s), 1 item(s) checked
+[empty-flow-entry] exit=1
+stdout:
+stderr:
+pi-en-coord-lint: FAIL: requirements/one.yaml related_behaviors entry has invalid BHV ID shape:<SP>
+pi-en-coord-lint: 1 failure(s), 0 warning(s), 1 item(s) checked
+[invalid-ref-preserves-inner-space] exit=1
+stdout:
+stderr:
+pi-en-coord-lint: FAIL: requirements/one.yaml related_behaviors entry has invalid BHV ID shape: bad　ref
+pi-en-coord-lint: 1 failure(s), 0 warning(s), 1 item(s) checked
+[block-non-entry-with-space] exit=1
+stdout:
+stderr:
+pi-en-coord-lint: FAIL: requirements/one.yaml related_behaviors entry has invalid BHV ID shape:<SP>
+pi-en-coord-lint: 1 failure(s), 0 warning(s), 1 item(s) checked
