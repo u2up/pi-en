@@ -104,3 +104,46 @@ benchmark with coverage took 0.212, 0.201, and 0.198 s (553 items and
 362 tests, Node v22.20.0, GNU Bash 5.2.37, `LC_ALL=C`, x86_64 Linux
 7.0.0-44-generic, Intel Core i7-11850H). Candidate scanner Git blob:
 `e49428480ab9da74e96686ac002f9bd861c4b374`.
+
+### Bash predicates with BusyBox grep or sed
+
+The item test uses byte-oriented grep and sed shims to check both the
+checkout and non-Nix installed lint against transcripts from `d3254ca`.
+The repo-ID fixture probes Bash collation independently of grep, and the
+flow-list fixture probes Bash whitespace independently of sed.
+
+To compare with the reported BusyBox 1.37.0 configurations, set `busybox`
+to the absolute path of the multi-call binary and make the glibc
+`en_US.UTF-8` and `C.utf8` locales available:
+
+```bash
+work=$(mktemp -d)
+baseline="$work/baseline"
+mkdir -p "$baseline"
+git archive d3254ca scripts | tar -xf - -C "$baseline"
+test=tests/items/issues/PIEN-ISS-20261218-184006-001.sh
+for tool in grep sed; do
+  case $tool in
+    grep) mode=repo-collation; locale=en_US.UTF-8 ;;
+    sed) mode=flow; locale=C.utf8 ;;
+  esac
+  shim="$work/$tool"
+  prefix="$work/install-$tool"
+  mkdir -p "$shim"
+  ln -s "$busybox" "$shim/$tool"
+  PATH="$shim:$PATH" scripts/pi-en-install-non-nix --check-deps --prefix "$prefix"
+  PATH="$shim:$PATH" "$test" "--$mode-transcript" \
+    "$baseline/scripts/pi-en-coord-lint" "$locale" > "$work/old"
+  PATH="$shim:$PATH" "$test" "--$mode-transcript" \
+    "$PWD/scripts/pi-en-coord-lint" "$locale" > "$work/checkout"
+  PATH="$shim:$PATH" "$test" "--$mode-transcript" \
+    "$prefix/bin/pi-en-coord-lint" "$locale" > "$work/installed"
+  cmp "$work/old" "$work/checkout" || exit 1
+  cmp "$work/old" "$work/installed" || exit 1
+done
+```
+
+Both comparisons matched, as did the broader `--collation-transcript`
+with BusyBox grep and `--locale-transcript` with BusyBox sed. The public
+uncached benchmark with coverage took 0.210, 0.236, and 0.220 s on the
+same 553-item/362-test fixture.

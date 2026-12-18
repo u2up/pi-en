@@ -7,7 +7,7 @@ const { homedir } = require('node:os');
 // Bash resolves the checkout and repo selection, then runs the separate
 // coverage helper. Only counts go to stdout; diagnostics stream to stderr in
 // the same order as in the original linter.
-const [allRepos, explicitRepo, strict, warnLegacy] = process.argv.slice(2);
+const [allRepos, explicitRepo, strict, warnLegacy, bash] = process.argv.slice(2);
 // Latin-1 strings here represent bytes, not text in a particular locale.
 // Keep the root and selected repo off argv so they retain the same raw bytes
 // as filenames and YAML IDs, regardless of the host's character encoding.
@@ -27,7 +27,6 @@ function warn(message) {
 const itemDirs = ['issues', 'requirements', 'todos', 'decisions', 'notes'];
 const generatedId = /^[A-Z0-9]+-[A-Z0-9]{1,4}-[0-9]{8}-[0-9]{6}-[0-9]{3}$/;
 const behaviorId = /^[A-Z0-9]+-BHV-[0-9]{8}-[0-9]{6}-[0-9]{3}$/;
-const repoId = /^[a-z][a-z0-9._-]*[a-z0-9]$/;
 const importMarker = /Imported[ \t\r\f\v]+(from|requirement)|REQUIREMENTS\.md|USE_CASES\.md|source_refs:/i;
 const posixImportMarker = String.raw`Imported[[:space:]]+(from|requirement)|REQUIREMENTS\.md|USE_CASES\.md|source_refs:`;
 const yamlSuffix = /\.ya?ml$/;
@@ -55,6 +54,34 @@ function matchingLines(values, regex, posixPattern = regex.source) {
   if (result.status === 1) return new Set();
   if (result.status !== 0) throw result.error ?? new Error(`grep failed: ${result.stderr}`);
   return new Set(result.stdout.toString('latin1').slice(0, -1).split('\n'));
+}
+
+// Bash EREs can disagree with the host's grep on ranges and with its sed
+// on whitespace. Use the wrapper's Bash and repo validator for both batches.
+function bashPredicates(repoNames, flows) {
+  const repos = [...new Set(repoNames)];
+  const lists = [...new Set(flows)];
+  const inputs = [...repos.map(id => `r${id}`), ...lists.map(flow => `f${flow}`)];
+  if (!inputs.length) return { repoIds: new Set(), emptyFlows: new Set() };
+  // NUL frames preserve byte identity and delimit values without evaluating
+  // them as shell code. Bash variables themselves cannot contain NUL.
+  const input = bytes(inputs.map(value => value.replaceAll('\0', '') + '\0').join(''));
+  const result = spawnSync(bash, ['-c', `
+    declare -F coord_repo_id_is_valid >/dev/null || exit 1
+    while IFS= read -r -d '' entry; do
+      if case "$entry" in
+        r*) coord_repo_id_is_valid "\${entry:1}" ;;
+        f*) [[ "\${entry:1}" =~ ,[[:space:]]*(,|$) ]] ;;
+      esac; then printf 1; else printf 0; fi
+    done
+  `], { input, maxBuffer: inputs.length + 65536 });
+  if (result.status !== 0 || result.stdout.length !== inputs.length) {
+    throw result.error ?? new Error(`Bash lint predicates failed: ${result.stderr}`);
+  }
+  return {
+    repoIds: new Set(repos.filter((_, i) => result.stdout[i] === 0x31)),
+    emptyFlows: new Set(lists.filter((_, i) => result.stdout[repos.length + i] === 0x31)),
+  };
 }
 function transformLines(lines, tool, args, maxExpansion = 1) {
   if (!lines.length) return [];
@@ -330,12 +357,13 @@ function relatedBehaviors(lines, awkLines, sedSpace, field) {
   const stripped = joinViews(flow.map(view => sliceView(view, 0, view.syntax.search(/^#|[ \t\r\f\v]+#|$/))), '\n');
   const value = sliceView(stripped, 0, stripped.syntax.search(/\n*$/));
   let entries;
+  let flatFlow;
   if (value.syntax && value.syntax !== '[]') {
     if (!value.syntax.startsWith('[') || !value.syntax.endsWith(']')) return { problem: 'related_behaviors must be a YAML list' };
     const inner = sliceView(value, 1, -1);
     const flat = joinViews(splitView(inner, '\n').filter(view => trim(view.syntax)), ' ');
     if (!trim(flat.syntax)) return { refs: [] };
-    if (/,[ \t\r\f\v]*(,|$)/.test(flat.syntax)) return { refs: [''] };
+    flatFlow = flat.raw;
     entries = splitView(flat, ',');
   } else {
     entries = [];
@@ -364,7 +392,7 @@ function relatedBehaviors(lines, awkLines, sedSpace, field) {
     while (entries.length > 1 && entries.at(-1).raw === '') entries.pop();
     if (!entries.length) entries.push({ raw: '', syntax: '' });
   }
-  return { refs: entries.map(({ raw, syntax }) => {
+  return { flatFlow, refs: entries.map(({ raw, syntax }) => {
     const start = syntax.match(leadingSpace)[0].length;
     const ref = raw.slice(start, syntax.search(trailingSpace));
     if (ref.length >= 2 && ((ref.startsWith('"') && ref.endsWith('"')) ||
@@ -600,16 +628,20 @@ for (const record of itemRecords) parseFields(record, awkSpace);
 const scalar = normalizeScalars(records);
 const repoNames = repos.map(baseName);
 for (const record of manifestRecords.values()) repoNames.push(scalar.get(record, 'repo_id'));
-// Match coord_repo_id_is_valid's extra restrictions as well as its ERE.
-const repoIds = matchingLines(repoNames.filter(id =>
-  !id.includes('..') && !id.startsWith('.') && !id.endsWith('-') && !/[\/\n]/.test(id)), repoId);
-for (const dir of repos) validateManifest(dir, manifestRecords.get(dir), scalar, repoIds);
 const sedSpace = localeSpaceLines(itemRecords.filter(record => record.fields.has('related_behaviors')), 'sed');
 const caseValues = [...new Set(itemRecords.flatMap(record => caseFields.map(name => scalar.get(record, name))))];
 const lowered = recaseLines(caseValues, false);
 const lower = new Map(caseValues.map((value, i) => [value, lowered[i]]));
 const typeFacts = normalizeTypes(itemRecords.map(record => lower.get(scalar.get(record, 'type'))));
 const items = itemRecords.map(record => readItem(record, scalar, awkSpace, sedSpace, lower, typeFacts));
+const { repoIds, emptyFlows } = bashPredicates(repoNames, items.flatMap(({ behaviors }) =>
+  behaviors.flatFlow === undefined ? [] : [behaviors.flatFlow]));
+for (const dir of repos) validateManifest(dir, manifestRecords.get(dir), scalar, repoIds);
+for (const item of items) {
+  // Bash reported one empty-reference diagnostic and skipped the rest of
+  // the list when its empty-entry predicate matched.
+  if (emptyFlows.has(item.behaviors.flatFlow)) item.behaviors.refs = [''];
+}
 const generatedIds = matchingLines(items.flatMap(item => [item.id, item.key]), generatedId);
 const behaviorIds = matchingLines(items.flatMap(item => item.behaviors.refs ?? []), behaviorId);
 const importMarkers = matchingLines(items.flatMap(item => item.importLines), importMarker, posixImportMarker);

@@ -1,0 +1,5 @@
+[bash-empty-flow-entry] exit=1
+stdout:
+stderr:
+pi-en-coord-lint: FAIL: notes/flow.yaml related_behaviors entry has invalid BHV ID shape:<SP>
+pi-en-coord-lint: 1 failure(s), 0 warning(s), 1 item(s) checked

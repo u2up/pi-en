@@ -156,8 +156,12 @@ else
 fi
 
 cd "$coord_dir"
-scan_counts="$(printf '%s\0%s' "$project_root" "$resolved_repo_id" | node "$script_dir/pi-en-coord-lint-scan.cjs" \
-  "$all_repos" "$explicit_repo_id" "$require_done_or_closed" "$warn_legacy_ids")"
+scan_counts="$(
+  # Let the scanner batch repo ID checks with the same predicate as the wrapper.
+  export -f coord_repo_id_is_valid
+  printf '%s\0%s' "$project_root" "$resolved_repo_id" | node "$script_dir/pi-en-coord-lint-scan.cjs" \
+    "$all_repos" "$explicit_repo_id" "$require_done_or_closed" "$warn_legacy_ids" "$BASH"
+)"
 read -r failures warnings items_seen <<< "$scan_counts"
 
 coverage_generator="$project_root/scripts/pi-en-coord-generate-requirements-coverage"

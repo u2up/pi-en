@@ -227,18 +227,32 @@ locale_fixture() (
   run block-non-entry-with-space
 )
 
-mixed_tools_fixture() (
-  # Make awk byte-oriented as on BusyBox, without requiring BusyBox to run
-  # the test. The other tools retain the requested UTF-8 locale.
-  COORD_LINT_TEST_HOST_AWK="$(command -v awk)"
-  export COORD_LINT_TEST_HOST_AWK
-  mkdir -p "$tmp/byte-awk"
-  cat >"$tmp/byte-awk/awk" <<'SH'
+byte_tool_fixture() (
+  # Make just one tool byte-oriented, as with the reported BusyBox applets,
+  # without requiring BusyBox to run the test.
+  local tool="$1" shim="$tmp/byte-$1"
+  shift
+  COORD_LINT_TEST_HOST_TOOL="$(command -v "$tool")"
+  export COORD_LINT_TEST_HOST_TOOL
+  mkdir -p "$shim"
+  cat >"$shim/$tool" <<'SH'
 #!/usr/bin/env bash
-LC_ALL=C exec "$COORD_LINT_TEST_HOST_AWK" "$@"
+LC_ALL=C exec "$COORD_LINT_TEST_HOST_TOOL" "$@"
 SH
-  chmod +x "$tmp/byte-awk/awk"
-  PATH="$tmp/byte-awk:$PATH" locale_fixture "$@"
+  chmod +x "$shim/$tool"
+  PATH="$shim:$PATH" "$@"
+)
+
+flow_fixture() (
+  lint="$1"
+  export LC_ALL="$2"
+  rm -rf "$coord" "$project"
+  mkdir -p "$coord/notes" "$project"
+  git init -q "$coord"
+  printf '%s\n' 'id: legacy-flow' 'type: note' 'status: active' 'testable: no' \
+    'testability_note: Fixture.' >"$coord/notes/flow.yaml"
+  printf 'related_behaviors: [FIX-BHV-20260101-000000-001,\343\200\200, wrong]\n' >>"$coord/notes/flow.yaml"
+  run bash-empty-flow-entry --all-repos
 )
 
 byte_fixture() (
@@ -289,13 +303,13 @@ case_fixture() (
   run uppercase-issue-type --all-repos
 )
 
-collation_fixture() (
+collated_items_fixture() (
   lint="$1"
   export LC_ALL="$2"
   rm -rf "$coord" "$project"
   mkdir -p "$coord"/{notes,requirements} "$project"
   git init -q "$coord"
-  local key=$'CAF\303\211' repo=$'caf\303\251' item=FIX-ISS-20260101-000000-001
+  local key=$'CAF\303\211' repo=$'caf\303\251'
   printf '%s\n' "id: $key-NOTE-20260101-000000-001" 'type: note' 'status: active' \
     'testable: no' 'testability_note: Fixture.' >"$coord/notes/legacy.yaml"
   printf '%s\n' 'id: legacy-one' 'type: functional-requirement' 'status: active' \
@@ -314,9 +328,15 @@ collation_fixture() (
   touch "$project/tests/items/${repo}s/LEGACY-CAF-20260101-000000-001.sh"
   chmod +x "$project/tests/items/${repo}s/LEGACY-CAF-20260101-000000-001.sh"
   run collated-custom-type --all-repos
+)
 
-  rm -r "$coord/notes" "$project/tests/items/${repo}s"
+collated_repo_fixture() (
+  lint="$1"
+  export LC_ALL="$2"
+  rm -rf "$coord" "$project"
+  local repo=$'caf\303\251' item=FIX-ISS-20260101-000000-001
   mkdir -p "$coord/repos/$repo/issues/done" "$project/tests/items/issues"
+  git init -q "$coord"
   printf '%s\n' '---' "repo_id: $repo" 'status: active' '---' >"$coord/repos/$repo/REPO.md"
   printf '%s\n' "id: $item" 'type: issue' 'status: done' 'testable: yes' \
     'current: {}' 'events: []' 'messages: []' >"$coord/repos/$repo/issues/done/$item.yaml"
@@ -335,9 +355,14 @@ case "${1:-}" in
   --transcript) transcript "$fixture"; exit ;;
   --byte-transcript) byte_fixture "$fixture" "${3:-C}"; exit ;;
   --locale-transcript) locale_fixture "$fixture" "${3:-C.utf8}"; exit ;;
-  --mixed-tools-transcript) mixed_tools_fixture "$fixture" "${3:-C.utf8}"; exit ;;
+  --mixed-tools-transcript) byte_tool_fixture awk locale_fixture "$fixture" "${3:-C.utf8}"; exit ;;
   --case-transcript) case_fixture "$fixture" "${3:-C.utf8}"; exit ;;
-  --collation-transcript) collation_fixture "$fixture" "${3:-en_US.UTF-8}"; exit ;;
+  --flow-transcript) flow_fixture "$fixture" "${3:-C.utf8}"; exit ;;
+  --repo-collation-transcript) collated_repo_fixture "$fixture" "${3:-en_US.UTF-8}"; exit ;;
+  --collation-transcript)
+    collated_items_fixture "$fixture" "${3:-en_US.UTF-8}"
+    collated_repo_fixture "$fixture" "${3:-en_US.UTF-8}"
+    exit ;;
 esac
 transcript "$fixture" >"$tmp/actual"
 diff -u "$repo_root/tests/fixtures/coord-lint-parity.txt" "$tmp/actual"
@@ -372,7 +397,7 @@ if [ -n "$utf8_locale" ]; then
   fi
   locale_fixture "$fixture" "$utf8_locale" >"$tmp/actual"
   diff -u "$repo_root/tests/fixtures/$locale_golden" "$tmp/actual"
-  mixed_tools_fixture "$fixture" "$utf8_locale" >"$tmp/actual"
+  byte_tool_fixture awk locale_fixture "$fixture" "$utf8_locale" >"$tmp/actual"
   diff -u "$repo_root/tests/fixtures/coord-lint-locale-mixed-tools.txt" "$tmp/actual"
 else
   printf 'SKIP: no UTF-8 locale where grep and sed see U+3000 as POSIX whitespace\n' >&2
@@ -404,12 +429,45 @@ else
 fi
 
 collation_locale="${COORD_LINT_TEST_COLLATION_LOCALE:-en_US.UTF-8}"
-if printf 'CAF\303\211\n' | LC_ALL="$collation_locale" grep -Eq '^[A-Z]+$'; then
-  collation_fixture "$fixture" "$collation_locale" >"$tmp/actual"
+# This transcript covers both grep's ID ranges and sed's custom type paths.
+accented=$'caf\303\251'
+if printf 'CAF\303\211\n' | LC_ALL="$collation_locale" grep -Eq '^[A-Z]+$' &&
+   [ "$(printf '%s\n' "$accented" | LC_ALL="$collation_locale" sed -E 's/[^a-z0-9._-]+/-/g')" = "$accented" ]; then
+  collated_items_fixture "$fixture" "$collation_locale" >"$tmp/actual"
   diff -u "$repo_root/tests/fixtures/coord-lint-collation-en-us.txt" "$tmp/actual"
 else
-  printf 'SKIP: %s does not provide the expected accented POSIX ranges\n' "$collation_locale" >&2
+  printf 'SKIP: grep or sed in %s lacks the expected accented POSIX ranges\n' "$collation_locale" >&2
 fi
+
+repo_locale=''
+if (export LC_ALL="$collation_locale"; [[ "$accented" =~ ^[a-z][a-z0-9._-]*[a-z0-9]$ ]]); then
+  repo_locale="$collation_locale"
+else
+  printf 'SKIP: Bash in %s does not support accented repo IDs\n' "$collation_locale" >&2
+fi
+flow_locale=''
+for candidate in "${COORD_LINT_TEST_UTF8_LOCALE:-}" C.utf8 C.UTF-8 en_US.UTF-8; do
+  [ -n "$candidate" ] || continue
+  if (export LC_ALL="$candidate"; [[ $'\343\200\200' =~ ^[[:space:]]$ ]]); then
+    flow_locale="$candidate"
+    break
+  fi
+done
+if [ -z "$flow_locale" ]; then
+  printf 'SKIP: no UTF-8 test locale where Bash sees U+3000 as POSIX whitespace\n' >&2
+fi
+
+check_bash_predicates() {
+  if [ -n "$repo_locale" ]; then
+    byte_tool_fixture grep collated_repo_fixture "$1" "$repo_locale" >"$tmp/actual"
+    diff -u "$repo_root/tests/fixtures/coord-lint-repo-collation-en-us.txt" "$tmp/actual"
+  fi
+  if [ -n "$flow_locale" ]; then
+    byte_tool_fixture sed flow_fixture "$1" "$flow_locale" >"$tmp/actual"
+    diff -u "$repo_root/tests/fixtures/coord-lint-flow-mixed-tools.txt" "$tmp/actual"
+  fi
+}
+check_bash_predicates "$fixture"
 
 # Install with a host PATH containing the install/coordination tools, but no
 # Node. Invoke the installed copy from a project outside the source checkout.
@@ -432,9 +490,10 @@ PATH="$tmp/no-node" "$prefix/bin/pi-en-coord-lint" --help >/dev/null
 PATH="$prefix/bin:$PATH" "$prefix/bin/pien" coord lint --coord-dir "$coord" --project-root . >"$tmp/out" 2>"$tmp/err"
 grep -Fxq 'pi-en-coord-lint: ok (6 item(s), 1 warning(s))' "$tmp/out"
 grep -Fxq 'pi-en-coord-lint: WARN: issues/open/old-issue.yml uses root issues/ during repo-scope migration' "$tmp/err"
+cd "$repo_root"
 if [ -n "$utf8_locale" ]; then
-  cd "$repo_root"
-  mixed_tools_fixture "$prefix/bin/pi-en-coord-lint" "$utf8_locale" >"$tmp/actual"
+  byte_tool_fixture awk locale_fixture "$prefix/bin/pi-en-coord-lint" "$utf8_locale" >"$tmp/actual"
   diff -u "$repo_root/tests/fixtures/coord-lint-locale-mixed-tools.txt" "$tmp/actual"
 fi
+check_bash_predicates "$prefix/bin/pi-en-coord-lint"
 printf 'coordination lint parity and non-Nix installation passed\n'
