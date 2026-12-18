@@ -180,6 +180,42 @@ locale_fixture() (
   sed -i '/^requirement_key:/d; /^testability_note:/d' "$coord/requirements/2.yaml"
   printf "requirement_key: RQ-002\ntestability_note: '\343\200\200'\n" >>"$coord/requirements/2.yaml"
   run quoted-blank-note
+
+  # Each structural validator gets an independent requirement fixture.
+  rm "$coord/requirements/"{1,2}.yaml
+  local file="$coord/requirements/one.yaml" space=$'\343\200\200' behavior=FIX-BHV-20260101-000000-001
+  # Keep the header separately so the scan only sees one item.
+  printf '%s\n' 'id: legacy-one' 'type: functional-requirement' 'status: active' \
+    'testable: no' 'testability_note: Fixture.' 'requirement_class: functional' \
+    'requirement_kind: fixture' 'domain: fixture' 'requirement_key: RQ-001' >"$tmp/header"
+  cp "$tmp/header" "$file"
+  printf 'body: |-\n  %s\n' "$space" >>"$file"
+  run whitespace-only-body
+  cp "$tmp/header" "$file"
+  printf 'body: |-\n  Fixture.\nsource_refs:\n  - %s\n' "$space" >>"$file"
+  run whitespace-only-source-ref
+  cp "$tmp/header" "$file"
+  printf 'body: |-\n  Fixture.\nrelated_behaviors: [%s%s]\n' "$behavior" "$space" >>"$file"
+  run flow-ref-with-space
+  cp "$tmp/header" "$file"
+  printf 'body: |-\n  Imported%sfrom example.\n' "$space" >>"$file"
+  run import-marker-with-space
+  cp "$tmp/header" "$file"
+  printf 'body:%s|-\n%sFixture.\nsource_refs:%s\n%s-%sexample\n' \
+    "$space" "$space" "$space" "$space" "$space" >>"$file"
+  printf 'related_behaviors:%s\n%s-%s%s%s# comment\n' \
+    "$space" "$space" "$space" "$behavior" "$space" >>"$file"
+  run structural-whitespace-and-block-comment
+  cp "$tmp/header" "$file"
+  printf 'body: |-\n  Fixture.\nrelated_behaviors:%s[\n%s%s, # comment\n%s]\n' \
+    "$space" "$space" "$behavior" "$space" >>"$file"
+  run empty-flow-entry
+  cp "$tmp/header" "$file"
+  printf 'body: |-\n  Fixture.\nrelated_behaviors: [%sbad%sref%s]\n' "$space" "$space" "$space" >>"$file"
+  run invalid-ref-preserves-inner-space
+  cp "$tmp/header" "$file"
+  printf 'body: |-\n  Fixture.\nrelated_behaviors:\n%s\n  - %s\n' "$space" "$behavior" >>"$file"
+  run block-non-entry-with-space
 )
 
 byte_fixture() (
@@ -235,22 +271,12 @@ for candidate in "${COORD_LINT_TEST_UTF8_LOCALE:-}" C.utf8 C.UTF-8 en_US.UTF-8; 
   fi
 done
 locale_fixture "$fixture" C >"$tmp/actual"
-printf '%s\n' '[duplicate-with-ideographic-space] exit=0' stdout: \
-  'pi-en-coord-lint: ok (2 item(s), 0 warning(s))' stderr: \
-  '[quoted-blank-note] exit=0' stdout: \
-  'pi-en-coord-lint: ok (2 item(s), 0 warning(s))' stderr: >"$tmp/expected"
-diff -u "$tmp/expected" "$tmp/actual"
+diff -u "$repo_root/tests/fixtures/coord-lint-locale-c.txt" "$tmp/actual"
 if [ -n "$utf8_locale" ]; then
   byte_fixture "$fixture" "$utf8_locale" >"$tmp/actual"
   diff -u "$tmp/expected-bytes" "$tmp/actual"
   locale_fixture "$fixture" "$utf8_locale" >"$tmp/actual"
-  printf '%s\n' '[duplicate-with-ideographic-space] exit=1' stdout: stderr: \
-    'pi-en-coord-lint: FAIL: requirements/2.yaml duplicates active requirement_key RQ-001' \
-    'pi-en-coord-lint: 1 failure(s), 0 warning(s), 2 item(s) checked' \
-    '[quoted-blank-note] exit=1' stdout: stderr: \
-    'pi-en-coord-lint: FAIL: requirements/2.yaml has testable: no but no testability_note' \
-    'pi-en-coord-lint: 1 failure(s), 0 warning(s), 2 item(s) checked' >"$tmp/expected"
-  diff -u "$tmp/expected" "$tmp/actual"
+  diff -u "$repo_root/tests/fixtures/coord-lint-locale-utf8.txt" "$tmp/actual"
 else
   printf 'SKIP: no UTF-8 locale recognizes U+3000 as POSIX whitespace\n' >&2
 fi

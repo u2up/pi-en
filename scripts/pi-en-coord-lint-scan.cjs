@@ -29,7 +29,10 @@ const generatedId = /^[A-Z0-9]+-([A-Z0-9]{1,4})-[0-9]{8}-[0-9]{6}-[0-9]{3}$/;
 const behaviorId = /^[A-Z0-9]+-BHV-[0-9]{8}-[0-9]{6}-[0-9]{3}$/;
 const yamlSuffix = /\.ya?ml$/;
 const asciiSpace = /[ \t\r\f\v]/;
-const trim = value => value.replace(/^[ \t\r\f\v]+|[ \t\r\f\v]+$/g, '');
+const leadingSpace = /^[ \t\r\f\v]*/;
+const trailingSpace = /[ \t\r\f\v]*$/;
+const trim = value => value.replace(leadingSpace, '').replace(trailingSpace, '');
+const nonAscii = /[\x80-\xff]/;
 const validRepo = id => /^[a-z][a-z0-9._-]*[a-z0-9]$/.test(id) && !id.includes('..');
 const baseName = file => file.slice(file.lastIndexOf('/') + 1);
 const cLocale = category => ['C', 'POSIX'].includes(
@@ -106,7 +109,7 @@ function orderFiles(groups) {
 function trimScalars(values) {
   const inputs = [...new Set(values)];
   let outputs;
-  if (cLocale('LC_CTYPE') || !inputs.some(value => /[\x80-\xff]/.test(value))) {
+  if (cLocale('LC_CTYPE') || !inputs.some(value => nonAscii.test(value))) {
     outputs = inputs.map(trim);
   } else {
     const input = bytes(inputs.join('\n') + '\n');
@@ -201,6 +204,30 @@ function bool(value) {
   return '';
 }
 const inactive = status => status === 'closed' || status === 'superseded';
+
+// Run the structural regexes on a byte-aligned view of each line. Mark POSIX
+// whitespace in one sed batch, then replace each run with the same number of
+// ASCII spaces as its byte length. Offsets still index the raw input, so list
+// entries can be diagnosed verbatim (including bytes invalid in the locale).
+function localeSpaceLines(records) {
+  const lines = new Set();
+  if (!cLocale('LC_CTYPE')) {
+    for (const record of records) {
+      for (const line of record.lines) {
+        if (nonAscii.test(line)) lines.add(line);
+      }
+    }
+  }
+  if (!lines.size) return new Map();
+  const input = bytes([...lines].join('\n') + '\n');
+  // Escape existing NULs so they cannot be confused with the sed markers.
+  const mark = String.raw`s/\x00/\x00r/g; s/[[:space:]]+/\x00s&\x00e/g`;
+  const result = spawnSync('sed', ['-E', mark], { input, maxBuffer: input.length * 5 + 65536 });
+  if (result.status !== 0) throw result.error ?? new Error(`sed failed: ${result.stderr}`);
+  const marked = result.stdout.toString('latin1').slice(0, -1).split('\n');
+  return new Map([...lines].map((line, i) => [line, marked[i].replace(/\0r|\0s([^\0]*)\0e/g,
+    (_match, run) => run === undefined ? '\0' : ' '.repeat(run.length))]));
+}
 function hasBody(lines) {
   let body = false;
   for (const line of lines) {
@@ -219,42 +246,72 @@ function hasSourceRefs(lines) {
   }
   return false;
 }
-function relatedBehaviorProblems(lines, field) {
+function sliceView({ raw, syntax }, start, end) {
+  return { raw: raw.slice(start, end), syntax: syntax.slice(start, end) };
+}
+function joinViews(views, separator) {
+  return { raw: views.map(view => view.raw).join(separator), syntax: views.map(view => view.syntax).join(separator) };
+}
+function splitView(view, separator) {
+  let start = 0;
+  return view.syntax.split(separator).map(part => {
+    const end = start + part.length;
+    const piece = sliceView(view, start, end);
+    start = end + separator.length;
+    return piece;
+  });
+}
+function relatedBehaviorProblems(lines, syntaxLines, field) {
   if (!field) return [];
+  const viewAt = i => ({ raw: lines[i], syntax: syntaxLines[i] });
   const invalid = reference => `related_behaviors entry has invalid BHV ID shape: ${reference}`;
-  const stripComment = line => line.replace(/^#.*|[ \t\r\f\v]+#.*/s, '');
-  let value = field.value;
-  if (value.startsWith('[') && !value.includes(']')) {
-    const close = lines.findIndex((line, i) => i > field.line && line.includes(']'));
-    value = close === -1 ? '' : [value, ...lines.slice(field.line + 1, close + 1)].join('\n');
+  const stripComment = (view, flow) => sliceView(view, 0,
+    view.syntax.search(flow ? /^#|[ \t\r\f\v]+#|$/ : /[ \t\r\f\v]+#|$/));
+  const keyEnd = 'related_behaviors:'.length;
+  const first = sliceView(viewAt(field.line), keyEnd);
+  const start = sliceView(first, first.syntax.match(leadingSpace)[0].length);
+  let flow = [start];
+  if (start.syntax.startsWith('[') && !start.syntax.includes(']')) {
+    const close = syntaxLines.findIndex((line, i) => i > field.line && line.includes(']'));
+    if (close === -1) flow = [];
+    else for (let i = field.line + 1; i <= close; i++) flow.push(viewAt(i));
   }
-  value = value.split('\n').map(stripComment).join('\n').replace(/\n+$/, '');
+  const stripped = joinViews(flow.map(view => stripComment(view, true)), '\n');
+  const value = sliceView(stripped, 0, stripped.syntax.search(/\n*$/));
   let entries;
-  if (value && value !== '[]') {
-    if (!value.startsWith('[') || !value.endsWith(']')) return ['related_behaviors must be a YAML list'];
-    value = value.slice(1, -1).split('\n').filter(line => trim(line)).join(' ');
-    if (!trim(value)) return [];
-    if (/,[ \t\r\f\v]*(,|$)/.test(value)) return [invalid('')];
-    entries = value.split(',');
+  if (value.syntax && value.syntax !== '[]') {
+    if (!value.syntax.startsWith('[') || !value.syntax.endsWith(']')) return ['related_behaviors must be a YAML list'];
+    const inner = sliceView(value, 1, -1);
+    const flat = joinViews(splitView(inner, '\n').filter(view => trim(view.syntax)), ' ');
+    if (!trim(flat.syntax)) return [];
+    if (/,[ \t\r\f\v]*(,|$)/.test(flat.syntax)) return [invalid('')];
+    entries = splitView(flat, ',');
   } else {
     entries = [];
     let inList = false;
-    for (const line of lines) {
+    for (let i = 0; i < lines.length; i++) {
+      const line = syntaxLines[i];
       if (/^related_behaviors:[ \t\r\f\v]*(#.*)?$/s.test(line)) {
         inList = true;
         continue;
       }
       if (/^[^ \t\r\f\v#]/.test(line)) inList = false;
       if (!inList) continue;
-      const entry = /^[ \t\r\f\v]*-[ \t\r\f\v]*(.*)$/s.exec(line);
-      if (entry) entries.push(entry[1].replace(/[ \t\r\f\v]+#.*/s, ''));
-      else if (trim(line) && !trim(line).startsWith('#')) return ['related_behaviors must contain only list entries'];
+      const entry = /^[ \t\r\f\v]*-[ \t\r\f\v]*/.exec(line);
+      if (entry) entries.push(stripComment(sliceView(viewAt(i), entry[0].length), false));
+      // awk's default NF only uses space and tab as field separators here.
+      else if (/[^ \t]/.test(lines[i]) && !/^[ \t\r\f\v]*#/.test(line)) {
+        return ['related_behaviors must contain only list entries'];
+      }
     }
-    if (!entries.length) entries.push('');
+    // The old command substitution removes trailing empty output lines.
+    while (entries.length > 1 && entries.at(-1).raw === '') entries.pop();
+    if (!entries.length) entries.push({ raw: '', syntax: '' });
   }
   const problems = [];
-  for (let ref of entries) {
-    ref = trim(ref);
+  for (const { raw, syntax } of entries) {
+    const start = syntax.match(leadingSpace)[0].length;
+    let ref = raw.slice(start, syntax.search(trailingSpace));
     if (ref.length >= 2 && ((ref.startsWith('"') && ref.endsWith('"')) ||
       (ref.startsWith("'") && ref.endsWith("'")))) ref = ref.slice(1, -1);
     if (!behaviorId.test(ref)) problems.push(invalid(ref));
@@ -294,8 +351,9 @@ function normalizeScalars(records) {
     blank: value => value === '' || trimmedQuoted.get(value) === '',
   };
 }
-function readItem(record, scalar) {
+function readItem(record, scalar, spaceLines) {
   const { file, lines, fields, readError } = record;
+  const syntaxLines = spaceLines.size ? lines.map(line => spaceLines.get(line) ?? line) : lines;
   if (readError) fail(`${file} could not be read (${readError})`);
   const get = name => scalar.get(record, name);
   const type = get('type');
@@ -310,17 +368,17 @@ function readItem(record, scalar) {
     kind: get('requirement_kind'), domain: get('domain'),
     stem: baseName(file).replace(/\.yaml$/, '').replace(/\.yml$/, ''),
     repo: /^repos\/([^/]+)\//.exec(file)?.[1],
-    fields, hasBody: hasBody(lines),
-    noImportRefs: requirement && lines.some(line => /Imported[ \t\r\f\v]+(from|requirement)|REQUIREMENTS\.md|USE_CASES\.md|source_refs:/i.test(line)) && !hasSourceRefs(lines),
-    behaviorProblems: relatedBehaviorProblems(lines, fields.get('related_behaviors')),
+    fields, hasBody: hasBody(syntaxLines),
+    noImportRefs: requirement && syntaxLines.some(line => /Imported[ \t\r\f\v]+(from|requirement)|REQUIREMENTS\.md|USE_CASES\.md|source_refs:/i.test(line)) && !hasSourceRefs(syntaxLines),
+    behaviorProblems: relatedBehaviorProblems(lines, syntaxLines, fields.get('related_behaviors')),
   };
 }
-function indexItems(records, scalar) {
+function indexItems(records, scalar, spaceLines) {
   const byId = new Map();
   const byStem = new Map();
   const byKey = new Map();
   const items = records.map(record => {
-    const item = readItem(record, scalar);
+    const item = readItem(record, scalar, spaceLines);
     const { id, stem, key } = item;
     if (id) {
       if (byId.has(id)) item.duplicateIdentity = id;
@@ -476,7 +534,7 @@ for (const dir of repos) {
 const itemRecords = files.map(file => readRecord(file));
 const scalar = normalizeScalars([...manifestRecords.values(), ...itemRecords]);
 for (const dir of repos) validateManifest(dir, manifestRecords.get(dir), scalar);
-const { items, byId, byStem } = indexItems(itemRecords, scalar);
+const { items, byId, byStem } = indexItems(itemRecords, scalar, localeSpaceLines(itemRecords));
 for (const item of items) validateItem(item, scalar);
 for (const test of tests) validateTest(test, byId, byStem);
 console.log(`${failures} ${warnings} ${items.length}`);

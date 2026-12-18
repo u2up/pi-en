@@ -69,6 +69,12 @@ and 0.177 s in the developer sandbox (Node v22.20.0, GNU Bash 5.2.37,
 
 Use the transcript commands above with `--byte-transcript` to compare raw
 filename diagnostics byte-for-byte, or `--locale-transcript` to compare
-scalar whitespace handling. Each accepts the locale as the last argument;
-try `C` and `C.utf8` (or `en_US.UTF-8` if available). Use `cmp` rather than
-`diff` for a byte-for-byte comparison of the raw filename transcripts.
+scalar and structural whitespace handling, including bodies, source refs,
+import markers, and behavior lists. Each accepts the locale as the last
+argument; try `C` and `C.utf8` (or `en_US.UTF-8` if available). Use `cmp`
+rather than `diff` for the raw filename transcripts. The
+`coord-lint-locale-{c,utf8}.txt` fixtures were captured with `d3254ca`.
+
+After adding the batched structural whitespace pass, the same public CLI
+benchmark with coverage took 0.212, 0.219, and 0.214 s in the developer
+sandbox (Node v22.20.0, GNU Bash 5.2.37, `LC_ALL=C`).
