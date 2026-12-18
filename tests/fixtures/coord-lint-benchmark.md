@@ -58,3 +58,17 @@ test=tests/items/issues/PIEN-ISS-20261218-184006-001.sh
 diff -u old.txt new.txt
 rm -rf "$baseline"
 ```
+
+## Review regressions
+
+The follow-up to `987f557` preserves byte identity and locale-aware scalar
+trimming. `tests/pi-en-coord-lint-benchmark.sh "$PWD/scripts/pi-en-coord-lint"`
+still returned `ok (553 item(s), 0 warning(s))` with coverage in 0.176, 0.177,
+and 0.177 s in the developer sandbox (Node v22.20.0, GNU Bash 5.2.37,
+`LC_ALL=C`).
+
+Use the transcript commands above with `--byte-transcript` to compare raw
+filename diagnostics byte-for-byte, or `--locale-transcript` to compare
+scalar whitespace handling. Each accepts the locale as the last argument;
+try `C` and `C.utf8` (or `en_US.UTF-8` if available). Use `cmp` rather than
+`diff` for a byte-for-byte comparison of the raw filename transcripts.

@@ -7,15 +7,20 @@ const { homedir } = require('node:os');
 // Bash resolves the checkout and repo selection, then runs the separate
 // coverage helper. Only counts go to stdout; diagnostics stream to stderr in
 // the same order as in the original linter.
-const [projectRoot, selectedRepo, allRepos, explicitRepo, strict, warnLegacy] = process.argv.slice(2);
+const [selectedRepo, allRepos, explicitRepo, strict, warnLegacy] = process.argv.slice(2);
+// Latin-1 strings here represent bytes, not text in a particular locale.
+// This keeps filenames and YAML IDs comparable without conflating invalid
+// UTF-8 bytes with U+FFFD. Node's argv decoding would lose bytes in the root.
+const projectRoot = fs.readFileSync(0, 'latin1');
+const bytes = value => Buffer.from(value, 'latin1');
 let failures = 0;
 let warnings = 0;
 function fail(message) {
-  console.error(`pi-en-coord-lint: FAIL: ${message}`);
+  process.stderr.write(bytes(`pi-en-coord-lint: FAIL: ${message}\n`));
   failures++;
 }
 function warn(message) {
-  console.error(`pi-en-coord-lint: WARN: ${message}`);
+  process.stderr.write(bytes(`pi-en-coord-lint: WARN: ${message}\n`));
   warnings++;
 }
 
@@ -27,10 +32,13 @@ const asciiSpace = /[ \t\r\f\v]/;
 const trim = value => value.replace(/^[ \t\r\f\v]+|[ \t\r\f\v]+$/g, '');
 const validRepo = id => /^[a-z][a-z0-9._-]*[a-z0-9]$/.test(id) && !id.includes('..');
 const baseName = file => file.slice(file.lastIndexOf('/') + 1);
+const cLocale = category => ['C', 'POSIX'].includes(
+  process.env.LC_ALL || process.env[category] || process.env.LANG || 'C',
+);
 
 function entries(dir) {
   try {
-    return fs.readdirSync(dir, { withFileTypes: true });
+    return fs.readdirSync(bytes(dir), { withFileTypes: true, encoding: 'buffer' });
   } catch {
     // Like find with stderr suppressed: missing or unreadable directories do
     // not contribute entries. Do not follow symlinks when walking the tree.
@@ -42,26 +50,28 @@ function* walkFiles(root, suffix) {
   while (dirs.length) {
     const dir = dirs.pop();
     for (const entry of entries(dir)) {
-      const file = `${dir}/${entry.name}`;
+      const name = entry.name.toString('latin1');
+      const file = `${dir}/${name}`;
       if (entry.isDirectory()) dirs.push(file);
-      if (entry.isFile() && suffix.test(entry.name)) yield file;
+      if (entry.isFile() && suffix.test(name)) yield file;
     }
   }
 }
 function isFile(file) {
-  try { return fs.statSync(file).isFile(); } catch { return false; }
+  try { return fs.statSync(bytes(file)).isFile(); } catch { return false; }
 }
 function isDirectory(file) {
-  try { return fs.lstatSync(file).isDirectory(); } catch { return false; }
+  try { return fs.lstatSync(bytes(file)).isDirectory(); } catch { return false; }
 }
 function inventory() {
   const repos = isDirectory('repos')
-    ? entries('repos').filter(entry => entry.isDirectory()).map(entry => `repos/${entry.name}`)
+    ? entries('repos').filter(entry => entry.isDirectory()).map(entry => `repos/${entry.name.toString('latin1')}`)
     : [];
   const roots = [...itemDirs];
   for (const repo of repos) {
     for (const entry of entries(repo)) {
-      if (entry.isDirectory() && itemDirs.includes(entry.name)) roots.push(`${repo}/${entry.name}`);
+      const name = entry.name.toString('latin1');
+      if (entry.isDirectory() && itemDirs.includes(name)) roots.push(`${repo}/${name}`);
     }
   }
   const items = [];
@@ -75,35 +85,43 @@ function inventory() {
   return { repos, items, tests };
 }
 function orderFiles(groups) {
-  const locale = process.env.LC_ALL || process.env.LC_COLLATE || process.env.LANG || 'C';
-  if (locale === 'C' || locale === 'POSIX') {
-    for (const group of groups) group.sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)));
+  if (cLocale('LC_COLLATE')) {
+    for (const group of groups) group.sort();
     return;
   }
   // Preserve the host sort's collation outside the C locale. Use one batch
   // for all disjoint inventories, not a subprocess per directory or file.
   const owners = new Map(groups.flatMap(group => group.map(file => [file, group])));
   if (!owners.size) return;
-  const input = Buffer.from([...owners.keys()].join('\0') + '\0');
+  const input = bytes([...owners.keys()].join('\0') + '\0');
   const sorted = spawnSync('sort', ['-z'], { input, maxBuffer: input.length + 65536 });
   if (sorted.status !== 0) throw sorted.error ?? new Error(`sort failed: ${sorted.stderr}`);
   for (const group of groups) group.length = 0;
-  for (const file of sorted.stdout.toString().slice(0, -1).split('\0')) owners.get(file).push(file);
+  for (const file of sorted.stdout.toString('latin1').slice(0, -1).split('\0')) owners.get(file).push(file);
 }
 
-function readLines(file) {
-  try {
-    return fs.readFileSync(file, 'utf8').split('\n');
-  } catch (error) {
-    fail(`${file} could not be read (${error.code})`);
-    return [];
+// Match coord_trim's POSIX whitespace rules. Outside the C locale, batch
+// the values through the same sed expression; JS \s uses a different class.
+// One call handles all fields, regardless of inventory size.
+function trimScalars(values) {
+  const inputs = [...new Set(values)];
+  let outputs;
+  if (cLocale('LC_CTYPE') || !inputs.some(value => /[\x80-\xff]/.test(value))) {
+    outputs = inputs.map(trim);
+  } else {
+    const input = bytes(inputs.join('\n') + '\n');
+    const result = spawnSync('sed', ['-E', 's/^[[:space:]]+//; s/[[:space:]]+$//'], {
+      input, maxBuffer: input.length + 65536,
+    });
+    if (result.status !== 0) throw result.error ?? new Error(`sed failed: ${result.stderr}`);
+    outputs = result.stdout.toString('latin1').slice(0, -1).split('\n');
   }
+  return new Map(inputs.map((value, i) => [value, outputs[i]]));
 }
 // The unquoted ~ case pattern in coord_yaml_unquote expands to HOME, so a
 // bare ~ is historically a literal scalar, not a null marker.
-const nullScalars = new Set(['', 'null', 'Null', 'NULL', homedir()]);
-function unquote(value = '') {
-  value = trim(value);
+const nullScalars = new Set(['', 'null', 'Null', 'NULL', Buffer.from(homedir()).toString('latin1')]);
+function unquote(value) {
   if (nullScalars.has(value)) return '';
   if (value.length >= 2 && value.startsWith("'") && value.endsWith("'")) {
     return value.slice(1, -1).replace(/''/g, "'");
@@ -244,11 +262,42 @@ function relatedBehaviorProblems(lines, field) {
   return problems;
 }
 
-function readItem(file) {
-  const lines = readLines(file);
+function readRecord(file, manifest = false) {
+  let lines = [];
+  let readError;
+  try {
+    lines = fs.readFileSync(bytes(file), 'latin1').split('\n');
+  } catch (error) {
+    readError = error.code;
+  }
   const fields = topLevelFields(lines);
-  const scalars = lines[0] === '---' ? scalarFields(lines) : fields;
-  const get = name => unquote(scalars.get(name)?.value);
+  const scalars = manifest || lines[0] === '---' ? scalarFields(lines, manifest) : fields;
+  return { file, lines, fields, scalars, readError };
+}
+function normalizeScalars(records) {
+  const values = new Set(['']);
+  for (const { scalars } of records) {
+    for (const { value } of scalars.values()) values.add(value);
+  }
+  const decoded = trimScalars(values);
+  const quoted = [];
+  for (const [raw, trimmed] of decoded) {
+    const value = unquote(trimmed);
+    if (value && value !== trimmed) quoted.push(value);
+    decoded.set(raw, value);
+  }
+  // Checks for required fields trim once more inside quoted values, without
+  // changing their spelling for comparisons (e.g. active requirement keys).
+  const trimmedQuoted = trimScalars(quoted);
+  return {
+    get: (record, name) => decoded.get(record.scalars.get(name)?.value ?? ''),
+    blank: value => value === '' || trimmedQuoted.get(value) === '',
+  };
+}
+function readItem(record, scalar) {
+  const { file, lines, fields, readError } = record;
+  if (readError) fail(`${file} could not be read (${readError})`);
+  const get = name => scalar.get(record, name);
   const type = get('type');
   const canonical = canonicalType(type);
   const requirement = types.get(canonical)?.requirementClass;
@@ -266,12 +315,12 @@ function readItem(file) {
     behaviorProblems: relatedBehaviorProblems(lines, fields.get('related_behaviors')),
   };
 }
-function indexItems(files) {
+function indexItems(records, scalar) {
   const byId = new Map();
   const byStem = new Map();
   const byKey = new Map();
-  const items = files.map(file => {
-    const item = readItem(file);
+  const items = records.map(record => {
+    const item = readItem(record, scalar);
     const { id, stem, key } = item;
     if (id) {
       if (byId.has(id)) item.duplicateIdentity = id;
@@ -281,7 +330,7 @@ function indexItems(files) {
     // when the later record already duplicates an ID).
     if (byStem.has(stem) && !item.duplicateIdentity) item.duplicateIdentity = id || stem;
     else byStem.set(stem, item);
-    if (item.requirement && !inactive(item.status) && trim(key) && !generatedId.test(key)) {
+    if (item.requirement && !inactive(item.status) && !scalar.blank(key) && !generatedId.test(key)) {
       if (byKey.has(key)) item.duplicateKey = true;
       else byKey.set(key, item);
     }
@@ -291,28 +340,15 @@ function indexItems(files) {
 }
 
 const manifests = new Map();
-function manifest(repo) {
-  if (!manifests.has(repo)) {
-    const file = `repos/${repo}/REPO.md`;
-    let facts = null;
-    if (isFile(file)) {
-      const fields = scalarFields(readLines(file), true);
-      facts = {
-        id: unquote(fields.get('repo_id')?.value),
-        status: unquote(fields.get('status')?.value) || 'active',
-      };
-    }
-    manifests.set(repo, facts);
-  }
-  return manifests.get(repo);
-}
-function validateManifest(dir) {
+function validateManifest(dir, record, scalar) {
   const repo = baseName(dir);
-  const file = `${dir}/REPO.md`;
   if (!validRepo(repo)) return fail(`${dir} has invalid repo id directory name`);
-  const facts = manifest(repo);
-  if (!facts) return fail(`${dir} is missing REPO.md`);
-  const { id, status } = facts;
+  if (!record) return fail(`${dir} is missing REPO.md`);
+  const { file, readError } = record;
+  if (readError) fail(`${file} could not be read (${readError})`);
+  const id = scalar.get(record, 'repo_id');
+  const status = scalar.get(record, 'status') || 'active';
+  manifests.set(repo, { id, status });
   if (!id) fail(`${file} is missing repo_id`);
   else {
     if (!validRepo(id)) fail(`${file} has invalid repo_id ${id}`);
@@ -331,7 +367,7 @@ function probeTest(file) {
     if (isFile(file)) {
       result = 'not-executable';
       try {
-        fs.accessSync(file, fs.constants.X_OK);
+        fs.accessSync(bytes(file), fs.constants.X_OK);
         result = 'executable';
       } catch { /* Treat inaccessible tests like Bash -x. */ }
     }
@@ -347,7 +383,7 @@ function validateIssue(item) {
   if (repo) {
     if (!validRepo(repo)) fail(`${file} is under invalid repo id ${repo}`);
     else {
-      const facts = manifest(repo);
+      const facts = manifests.get(repo);
       if (!facts) fail(`${file} is under unregistered repo id ${repo}`);
       else {
         if (facts.id !== repo) fail(`${file} repo manifest id ${facts.id} does not match ${repo}`);
@@ -369,7 +405,7 @@ function validateIssue(item) {
     if (bool(item.verified) !== 'yes') fail(`${file} is closed but verified is not true`);
   }
 }
-function validateItem(item) {
+function validateItem(item, scalar) {
   const { file, id, type, canonical, status, fields, requirement } = item;
   if (!id) fail(`${file} is missing id`);
   if (!type) fail(`${file} is missing type`);
@@ -386,11 +422,11 @@ function validateItem(item) {
 
   if (requirement) {
     if (!file.startsWith('requirements/')) fail(`${file} requirement item must live under the root requirements directory`);
-    if (!trim(item.key)) fail(`${file} requirement item is missing requirement_key`);
+    if (scalar.blank(item.key)) fail(`${file} requirement item is missing requirement_key`);
     else if (generatedId.test(item.key)) fail(`${file} requirement_key ${item.key} looks like a generated coordination item id; use a stable public requirement key`);
     else if (item.duplicateKey) fail(`${file} duplicates active requirement_key ${item.key}`);
-    if (!trim(item.kind)) fail(`${file} requirement item is missing requirement_kind`);
-    if (!trim(item.domain)) fail(`${file} requirement item is missing domain`);
+    if (scalar.blank(item.kind)) fail(`${file} requirement item is missing requirement_kind`);
+    if (scalar.blank(item.domain)) fail(`${file} requirement item is missing domain`);
     if (item.requirementClass !== requirement) fail(`${file} requirement_class ${item.requirementClass} does not match type ${type}`);
   } else if (canonical === 'requirement') {
     fail(`${file} uses removed generic requirement type; use functional-requirement, quality-requirement, or constraint-requirement`);
@@ -413,7 +449,7 @@ function validateItem(item) {
       if (result === 'missing') fail(`${file} is testable but missing ${test}`);
       else if (result === 'not-executable') fail(`${test} must be executable`);
     }
-  } else if (!trim(item.note)) fail(`${file} has testable: no but no testability_note`);
+  } else if (scalar.blank(item.note)) fail(`${file} has testable: no but no testability_note`);
   if (item.noImportRefs) fail(`${file} is an imported requirement but has no source_refs entries`);
 }
 function validateTest(file, byId, byStem) {
@@ -432,8 +468,15 @@ orderFiles([repos, files, tests]);
 for (const removed of ['WORKSPACE.md', 'workspace', 'projects']) {
   if (fs.existsSync(removed)) fail(`${removed} uses a removed legacy coordination layout; use root item directories`);
 }
-for (const repo of repos) validateManifest(repo);
-const { items, byId, byStem } = indexItems(files);
-for (const item of items) validateItem(item);
+const manifestRecords = new Map();
+for (const dir of repos) {
+  const file = `${dir}/REPO.md`;
+  if (validRepo(baseName(dir)) && isFile(file)) manifestRecords.set(dir, readRecord(file, true));
+}
+const itemRecords = files.map(file => readRecord(file));
+const scalar = normalizeScalars([...manifestRecords.values(), ...itemRecords]);
+for (const dir of repos) validateManifest(dir, manifestRecords.get(dir), scalar);
+const { items, byId, byStem } = indexItems(itemRecords, scalar);
+for (const item of items) validateItem(item, scalar);
 for (const test of tests) validateTest(test, byId, byStem);
 console.log(`${failures} ${warnings} ${items.length}`);

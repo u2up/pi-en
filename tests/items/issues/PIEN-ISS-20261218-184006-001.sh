@@ -159,14 +159,101 @@ SH
   run invalid-items-and-stale-coverage --warn-legacy-ids
 )
 
-# For parity verification against a pre-change checkout without keeping the
-# obsolete linter as a test dependency, pass --transcript /absolute/lint/path.
-if [ "${1:-}" = --transcript ]; then
-  transcript "$2"
-  exit
-fi
-transcript "$repo_root/scripts/pi-en-coord-lint" >"$tmp/actual"
+locale_fixture() (
+  lint="$1"
+  export LC_ALL="$2"
+  rm -rf "$coord" "$project"
+  mkdir -p "$coord/requirements" "$project"
+  git init -q "$coord"
+  local spaced
+  spaced="$(printf 'RQ-001\343\200\200')"
+  local i
+  for i in 1 2; do
+    printf '%s\n' "id: legacy-$i" 'type: functional-requirement' 'status: active' \
+      'testable: no' 'testability_note: Fixture.' 'requirement_class: functional' \
+      'requirement_kind: fixture' 'domain: fixture' 'body: |-' '  Fixture.' \
+      >"$coord/requirements/$i.yaml"
+  done
+  printf 'requirement_key: RQ-001\n' >>"$coord/requirements/1.yaml"
+  printf 'requirement_key: %s\n' "$spaced" >>"$coord/requirements/2.yaml"
+  run duplicate-with-ideographic-space
+  sed -i '/^requirement_key:/d; /^testability_note:/d' "$coord/requirements/2.yaml"
+  printf "requirement_key: RQ-002\ntestability_note: '\343\200\200'\n" >>"$coord/requirements/2.yaml"
+  run quoted-blank-note
+)
+
+byte_fixture() (
+  lint="$1"
+  export LC_ALL="${2:-C}"
+  rm -rf "$coord" "$project"
+  mkdir -p "$coord/notes" "$project/tests/items/notes"
+  git init -q "$coord"
+  local unicode_id=$'legacy-\xef\xbf\xbd' orphan_id=$'legacy-\xff' raw_stem=$'stem-\xfe' raw_id=legacy-other
+  # In C, also check an ID containing an invalid UTF-8 byte in the YAML.
+  # In UTF-8 locales, keep the YAML valid to isolate filename handling.
+  [ "$LC_ALL" != C ] || raw_id=$'legacy-\xfd'
+  printf '%s\n' "id: $unicode_id" 'type: note' 'status: active' 'testable: yes' >"$coord/notes/valid.yaml"
+  printf '%s\n' "id: $raw_id" 'type: note' 'status: active' 'testable: yes' >"$coord/notes/raw.yaml"
+  printf '%s\n' 'id: legacy-by-stem' 'type: note' 'status: active' 'testable: no' \
+    'testability_note: Fixture.' >"$coord/notes/$raw_stem.yaml"
+  touch "$project/tests/items/notes/"{"$unicode_id","$raw_id","$raw_stem"}.sh
+  chmod +x "$project/tests/items/notes/"{"$unicode_id","$raw_id"}.sh
+  run byte-exact-id-and-stem
+  touch "$project/tests/items/notes/$orphan_id.sh"
+  chmod +x "$project/tests/items/notes/$orphan_id.sh"
+  run raw-byte-orphan
+)
+
+fixture="${2:-$repo_root/scripts/pi-en-coord-lint}"
+# Compare directly with the old linter by passing --transcript /absolute/lint/path.
+# Emit the extra fixtures separately: one contains literal non-UTF-8 bytes,
+# and a usable UTF-8 locale is not always available.
+case "${1:-}" in
+  --transcript) transcript "$fixture"; exit ;;
+  --byte-transcript) byte_fixture "$fixture" "${3:-C}"; exit ;;
+  --locale-transcript) locale_fixture "$fixture" "${3:-C.utf8}"; exit ;;
+esac
+transcript "$fixture" >"$tmp/actual"
 diff -u "$repo_root/tests/fixtures/coord-lint-parity.txt" "$tmp/actual"
+
+byte_fixture "$fixture" >"$tmp/actual"
+{
+  printf '%s\n' '[byte-exact-id-and-stem] exit=0' stdout: \
+    'pi-en-coord-lint: ok (3 item(s), 0 warning(s))' stderr: \
+    '[raw-byte-orphan] exit=1' stdout: stderr:
+  printf 'pi-en-coord-lint: FAIL: <fixture>/project/tests/items/notes/legacy-\377.sh does not match any coordination item id\n'
+  printf '%s\n' 'pi-en-coord-lint: 1 failure(s), 0 warning(s), 3 item(s) checked'
+} >"$tmp/expected-bytes"
+diff -u "$tmp/expected-bytes" "$tmp/actual"
+
+utf8_locale=''
+for candidate in "${COORD_LINT_TEST_UTF8_LOCALE:-}" C.utf8 C.UTF-8 en_US.UTF-8; do
+  [ -n "$candidate" ] || continue
+  if printf '\343\200\200\n' | LC_ALL="$candidate" grep -xq '[[:space:]]'; then
+    utf8_locale="$candidate"
+    break
+  fi
+done
+locale_fixture "$fixture" C >"$tmp/actual"
+printf '%s\n' '[duplicate-with-ideographic-space] exit=0' stdout: \
+  'pi-en-coord-lint: ok (2 item(s), 0 warning(s))' stderr: \
+  '[quoted-blank-note] exit=0' stdout: \
+  'pi-en-coord-lint: ok (2 item(s), 0 warning(s))' stderr: >"$tmp/expected"
+diff -u "$tmp/expected" "$tmp/actual"
+if [ -n "$utf8_locale" ]; then
+  byte_fixture "$fixture" "$utf8_locale" >"$tmp/actual"
+  diff -u "$tmp/expected-bytes" "$tmp/actual"
+  locale_fixture "$fixture" "$utf8_locale" >"$tmp/actual"
+  printf '%s\n' '[duplicate-with-ideographic-space] exit=1' stdout: stderr: \
+    'pi-en-coord-lint: FAIL: requirements/2.yaml duplicates active requirement_key RQ-001' \
+    'pi-en-coord-lint: 1 failure(s), 0 warning(s), 2 item(s) checked' \
+    '[quoted-blank-note] exit=1' stdout: stderr: \
+    'pi-en-coord-lint: FAIL: requirements/2.yaml has testable: no but no testability_note' \
+    'pi-en-coord-lint: 1 failure(s), 0 warning(s), 2 item(s) checked' >"$tmp/expected"
+  diff -u "$tmp/expected" "$tmp/actual"
+else
+  printf 'SKIP: no UTF-8 locale recognizes U+3000 as POSIX whitespace\n' >&2
+fi
 
 # Install with a host PATH containing the install/coordination tools, but no
 # Node. Invoke the installed copy from a project outside the source checkout.
