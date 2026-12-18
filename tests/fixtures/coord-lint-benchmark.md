@@ -78,3 +78,16 @@ rather than `diff` for the raw filename transcripts. The
 After adding the batched structural whitespace pass, the same public CLI
 benchmark with coverage took 0.212, 0.219, and 0.214 s in the developer
 sandbox (Node v22.20.0, GNU Bash 5.2.37, `LC_ALL=C`).
+
+Use `--collation-transcript` with `en_US.UTF-8` to compare accented IDs,
+custom types, and repo selection, including both a missing and a present
+repo-scoped test. Use `--case-transcript` with `C`, `C.utf8`, and
+`tr_TR.UTF-8` to compare import markers and type casing. These golden
+transcripts also come from `d3254ca`.
+
+With the collation/case-folding fixes, the same public CLI benchmark with
+coverage took 0.182, 0.180, and 0.178 s (553 items and 362 tests, Node
+v22.20.0, GNU Bash 5.2.37, `LC_ALL=C`, x86_64 Linux 7.0.0-44-generic,
+Intel Core i7-11850H). Candidate Git blobs, script first and scanner
+second: `fb85898f1899ccff60004ad9e3e828028543d1f6` and
+`c8ba6619e76a640054bd13b9f15fca9c1ed386ac`.

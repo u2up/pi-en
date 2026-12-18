@@ -7,11 +7,11 @@ const { homedir } = require('node:os');
 // Bash resolves the checkout and repo selection, then runs the separate
 // coverage helper. Only counts go to stdout; diagnostics stream to stderr in
 // the same order as in the original linter.
-const [selectedRepo, allRepos, explicitRepo, strict, warnLegacy] = process.argv.slice(2);
+const [allRepos, explicitRepo, strict, warnLegacy] = process.argv.slice(2);
 // Latin-1 strings here represent bytes, not text in a particular locale.
-// This keeps filenames and YAML IDs comparable without conflating invalid
-// UTF-8 bytes with U+FFFD. Node's argv decoding would lose bytes in the root.
-const projectRoot = fs.readFileSync(0, 'latin1');
+// Keep the root and selected repo off argv so they retain the same raw bytes
+// as filenames and YAML IDs, regardless of the host's character encoding.
+const [projectRoot, selectedRepo] = fs.readFileSync(0, 'latin1').split('\0');
 const bytes = value => Buffer.from(value, 'latin1');
 let failures = 0;
 let warnings = 0;
@@ -25,19 +25,55 @@ function warn(message) {
 }
 
 const itemDirs = ['issues', 'requirements', 'todos', 'decisions', 'notes'];
-const generatedId = /^[A-Z0-9]+-([A-Z0-9]{1,4})-[0-9]{8}-[0-9]{6}-[0-9]{3}$/;
+const generatedId = /^[A-Z0-9]+-[A-Z0-9]{1,4}-[0-9]{8}-[0-9]{6}-[0-9]{3}$/;
 const behaviorId = /^[A-Z0-9]+-BHV-[0-9]{8}-[0-9]{6}-[0-9]{3}$/;
+const repoId = /^[a-z][a-z0-9._-]*[a-z0-9]$/;
+const importMarker = /Imported[ \t\r\f\v]+(from|requirement)|REQUIREMENTS\.md|USE_CASES\.md|source_refs:/i;
+const posixImportMarker = String.raw`Imported[[:space:]]+(from|requirement)|REQUIREMENTS\.md|USE_CASES\.md|source_refs:`;
 const yamlSuffix = /\.ya?ml$/;
 const asciiSpace = /[ \t\r\f\v]/;
 const leadingSpace = /^[ \t\r\f\v]*/;
 const trailingSpace = /[ \t\r\f\v]*$/;
 const trim = value => value.replace(leadingSpace, '').replace(trailingSpace, '');
 const nonAscii = /[\x80-\xff]/;
-const validRepo = id => /^[a-z][a-z0-9._-]*[a-z0-9]$/.test(id) && !id.includes('..');
 const baseName = file => file.slice(file.lastIndexOf('/') + 1);
 const cLocale = category => ['C', 'POSIX'].includes(
   process.env.LC_ALL || process.env[category] || process.env.LANG || 'C',
 );
+const byteRegex = cLocale('LC_COLLATE') && cLocale('LC_CTYPE');
+
+// The original checks use POSIX ranges and grep's locale-specific case
+// folding. Batch each predicate over distinct lines, keeping the raw bytes
+// as keys. The C/POSIX locale needs no subprocess for these checks.
+function matchingLines(values, regex, posixPattern = regex.source) {
+  const lines = [...new Set(values)];
+  if (!lines.length || byteRegex) return new Set(lines.filter(line => regex.test(line)));
+  const input = bytes(lines.join('\n') + '\n');
+  const result = spawnSync('grep', [regex.ignoreCase ? '-aiE' : '-aE', posixPattern], {
+    input, maxBuffer: input.length + 65536,
+  });
+  if (result.status === 1) return new Set();
+  if (result.status !== 0) throw result.error ?? new Error(`grep failed: ${result.stderr}`);
+  return new Set(result.stdout.toString('latin1').slice(0, -1).split('\n'));
+}
+function transformLines(lines, tool, args, maxExpansion = 1) {
+  if (!lines.length) return [];
+  const input = bytes(lines.join('\n') + '\n');
+  const result = spawnSync(tool, args, { input, maxBuffer: input.length * maxExpansion + 65536 });
+  if (result.status !== 0) throw result.error ?? new Error(`${tool} failed: ${result.stderr}`);
+  return result.stdout.toString('latin1').slice(0, -1).split('\n');
+}
+const sedLines = (lines, script, maxExpansion) => transformLines(lines, 'sed', ['-E', script], maxExpansion);
+function recaseLines(lines, upper) {
+  if (cLocale('LC_CTYPE')) {
+    return upper ? lines.map(line => line.replace(/[a-z]/g, c => c.toUpperCase()))
+      : lines.map(line => line.replace(/[A-Z]/g, c => c.toLowerCase()));
+  }
+  // tr's byte-oriented case conversion can still depend on LC_CTYPE
+  // (e.g. it doesn't turn ASCII I into i in a Turkish UTF-8 locale).
+  const classes = ['[:upper:]', '[:lower:]'];
+  return transformLines(lines, 'tr', upper ? classes.reverse() : classes);
+}
 
 function entries(dir) {
   try {
@@ -108,17 +144,9 @@ function orderFiles(groups) {
 // One call handles all fields, regardless of inventory size.
 function trimScalars(values) {
   const inputs = [...new Set(values)];
-  let outputs;
-  if (cLocale('LC_CTYPE') || !inputs.some(value => nonAscii.test(value))) {
-    outputs = inputs.map(trim);
-  } else {
-    const input = bytes(inputs.join('\n') + '\n');
-    const result = spawnSync('sed', ['-E', 's/^[[:space:]]+//; s/[[:space:]]+$//'], {
-      input, maxBuffer: input.length + 65536,
-    });
-    if (result.status !== 0) throw result.error ?? new Error(`sed failed: ${result.stderr}`);
-    outputs = result.stdout.toString('latin1').slice(0, -1).split('\n');
-  }
+  const outputs = cLocale('LC_CTYPE') || !inputs.some(value => nonAscii.test(value))
+    ? inputs.map(trim)
+    : sedLines(inputs, 's/^[[:space:]]+//; s/[[:space:]]+$//');
   return new Map(inputs.map((value, i) => [value, outputs[i]]));
 }
 // The unquoted ~ case pattern in coord_yaml_unquote expands to HOME, so a
@@ -176,29 +204,42 @@ const aliases = new Map([
 ].flatMap(([canonical, names]) => {
   const req = types.get(canonical).requirementClass;
   if (req) names += ` ${req}-req ${req}-reqs ${req}_req ${req}_reqs ${canonical}s ${req}_requirement ${req}_requirements`;
-  return names.split(' ').map(name => [name, canonical]);
+  return [canonical, ...names.split(' ')].map(name => [name, canonical]);
 }));
-const sanitize = value => value.replace(/[^a-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '').replace(/-+/g, '-');
-function canonicalType(type) {
-  type = type.toLowerCase();
-  return aliases.get(type) ?? (sanitize(type) || 'item');
-}
 const codeAliases = new Map([
   ['issues', 'issue'], ['functional-requirements', 'functional-requirement'],
   ['quality-requirements', 'quality-requirement'], ['constraint-requirements', 'constraint-requirement'],
   ['requirements', 'requirement'], ['req', 'requirement'], ['reqs', 'requirement'],
   ['todos', 'todo'], ['decisions', 'decision'], ['dec', 'decision'], ['notes', 'note'],
 ]);
-function typeInfo(type) {
-  // The old test-path helper canonicalized twice before deriving the dir.
-  const dirType = canonicalType(type);
-  return {
-    code: types.get(codeAliases.get(type) ?? type)?.code ?? (type.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 4) || 'ITEM'),
-    dir: types.get(dirType)?.dir ?? (dirType.endsWith('s') ? dirType : `${dirType}s`),
-  };
+function normalizeTypes(values) {
+  const names = [...new Set(values)];
+  const unknown = names.filter(name => !aliases.has(name));
+  // The old test-path helper canonicalized the fallback name again too.
+  if (unknown.length && !unknown.includes('item')) unknown.push('item');
+  const sanitized = byteRegex
+    ? unknown.map(name => name.replace(/[^a-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '').replace(/-+/g, '-'))
+    : sedLines(unknown, 's/[^a-z0-9._-]+/-/g; s/^-+//; s/-+$//; s/-+/-/g');
+  const canonicalByName = new Map(unknown.map((name, i) => [name, sanitized[i] || 'item']));
+  const canonicalize = name => aliases.get(name) ?? canonicalByName.get(name);
+  const knownCode = type => types.get(codeAliases.get(type) ?? type)?.code;
+  const customTypes = [...new Set(names.map(canonicalize).filter(type => !knownCode(type)))];
+  const upper = recaseLines(customTypes, true);
+  const codes = byteRegex ? upper.map(name => name.replace(/[^A-Z0-9]+/g, ''))
+    : sedLines(upper, 's/[^A-Z0-9]+//g');
+  const customCodes = new Map(customTypes.map((type, i) => [type, codes[i].slice(0, 4) || 'ITEM']));
+  return new Map(names.map(name => {
+    const canonical = canonicalize(name);
+    // A sanitized name can become an alias on the second canonicalization.
+    const dirType = canonicalize(canonical) ?? canonical;
+    return [name, {
+      canonical,
+      code: knownCode(canonical) ?? customCodes.get(canonical),
+      dir: types.get(dirType)?.dir ?? (dirType.endsWith('s') ? dirType : `${dirType}s`),
+    }];
+  }));
 }
 function bool(value) {
-  value = value.toLowerCase();
   if (['yes', 'true', '1'].includes(value)) return 'yes';
   if (['no', 'false', '0'].includes(value)) return 'no';
   return '';
@@ -219,12 +260,9 @@ function localeSpaceLines(records) {
     }
   }
   if (!lines.size) return new Map();
-  const input = bytes([...lines].join('\n') + '\n');
   // Escape existing NULs so they cannot be confused with the sed markers.
   const mark = String.raw`s/\x00/\x00r/g; s/[[:space:]]+/\x00s&\x00e/g`;
-  const result = spawnSync('sed', ['-E', mark], { input, maxBuffer: input.length * 5 + 65536 });
-  if (result.status !== 0) throw result.error ?? new Error(`sed failed: ${result.stderr}`);
-  const marked = result.stdout.toString('latin1').slice(0, -1).split('\n');
+  const marked = sedLines([...lines], mark, 5);
   return new Map([...lines].map((line, i) => [line, marked[i].replace(/\0r|\0s([^\0]*)\0e/g,
     (_match, run) => run === undefined ? '\0' : ' '.repeat(run.length))]));
 }
@@ -261,10 +299,9 @@ function splitView(view, separator) {
     return piece;
   });
 }
-function relatedBehaviorProblems(lines, syntaxLines, field) {
-  if (!field) return [];
+function relatedBehaviors(lines, syntaxLines, field) {
+  if (!field) return { refs: [] };
   const viewAt = i => ({ raw: lines[i], syntax: syntaxLines[i] });
-  const invalid = reference => `related_behaviors entry has invalid BHV ID shape: ${reference}`;
   const stripComment = (view, flow) => sliceView(view, 0,
     view.syntax.search(flow ? /^#|[ \t\r\f\v]+#|$/ : /[ \t\r\f\v]+#|$/));
   const keyEnd = 'related_behaviors:'.length;
@@ -280,11 +317,11 @@ function relatedBehaviorProblems(lines, syntaxLines, field) {
   const value = sliceView(stripped, 0, stripped.syntax.search(/\n*$/));
   let entries;
   if (value.syntax && value.syntax !== '[]') {
-    if (!value.syntax.startsWith('[') || !value.syntax.endsWith(']')) return ['related_behaviors must be a YAML list'];
+    if (!value.syntax.startsWith('[') || !value.syntax.endsWith(']')) return { problem: 'related_behaviors must be a YAML list' };
     const inner = sliceView(value, 1, -1);
     const flat = joinViews(splitView(inner, '\n').filter(view => trim(view.syntax)), ' ');
-    if (!trim(flat.syntax)) return [];
-    if (/,[ \t\r\f\v]*(,|$)/.test(flat.syntax)) return [invalid('')];
+    if (!trim(flat.syntax)) return { refs: [] };
+    if (/,[ \t\r\f\v]*(,|$)/.test(flat.syntax)) return { refs: [''] };
     entries = splitView(flat, ',');
   } else {
     entries = [];
@@ -301,22 +338,20 @@ function relatedBehaviorProblems(lines, syntaxLines, field) {
       if (entry) entries.push(stripComment(sliceView(viewAt(i), entry[0].length), false));
       // awk's default NF only uses space and tab as field separators here.
       else if (/[^ \t]/.test(lines[i]) && !/^[ \t\r\f\v]*#/.test(line)) {
-        return ['related_behaviors must contain only list entries'];
+        return { problem: 'related_behaviors must contain only list entries' };
       }
     }
     // The old command substitution removes trailing empty output lines.
     while (entries.length > 1 && entries.at(-1).raw === '') entries.pop();
     if (!entries.length) entries.push({ raw: '', syntax: '' });
   }
-  const problems = [];
-  for (const { raw, syntax } of entries) {
+  return { refs: entries.map(({ raw, syntax }) => {
     const start = syntax.match(leadingSpace)[0].length;
-    let ref = raw.slice(start, syntax.search(trailingSpace));
+    const ref = raw.slice(start, syntax.search(trailingSpace));
     if (ref.length >= 2 && ((ref.startsWith('"') && ref.endsWith('"')) ||
-      (ref.startsWith("'") && ref.endsWith("'")))) ref = ref.slice(1, -1);
-    if (!behaviorId.test(ref)) problems.push(invalid(ref));
-  }
-  return problems;
+      (ref.startsWith("'") && ref.endsWith("'")))) return ref.slice(1, -1);
+    return ref;
+  }) };
 }
 
 function readRecord(file, manifest = false) {
@@ -351,34 +386,36 @@ function normalizeScalars(records) {
     blank: value => value === '' || trimmedQuoted.get(value) === '',
   };
 }
-function readItem(record, scalar, spaceLines) {
+const caseFields = ['type', 'testable', 'reviewed', 'verified'];
+function readItem(record, scalar, spaceLines, lower, typeFacts) {
   const { file, lines, fields, readError } = record;
   const syntaxLines = spaceLines.size ? lines.map(line => spaceLines.get(line) ?? line) : lines;
-  if (readError) fail(`${file} could not be read (${readError})`);
   const get = name => scalar.get(record, name);
   const type = get('type');
-  const canonical = canonicalType(type);
+  const facts = typeFacts.get(lower.get(type));
+  const { canonical } = facts;
   const requirement = types.get(canonical)?.requirementClass;
   const issue = canonical === 'issue' || canonical === 'issues';
   return {
-    file, type, canonical, requirement, issue, ...typeInfo(canonical),
-    id: get('id'), status: get('status'), reviewed: get('reviewed'), verified: get('verified'),
-    testable: bool(get('testable')), note: get('testability_note'),
+    file, type, requirement, issue, readError, ...facts,
+    id: get('id'), status: get('status'),
+    reviewed: bool(lower.get(get('reviewed'))), verified: bool(lower.get(get('verified'))),
+    testable: bool(lower.get(get('testable'))), note: get('testability_note'),
     key: get('requirement_key'), requirementClass: get('requirement_class'),
     kind: get('requirement_kind'), domain: get('domain'),
     stem: baseName(file).replace(/\.yaml$/, '').replace(/\.yml$/, ''),
     repo: /^repos\/([^/]+)\//.exec(file)?.[1],
     fields, hasBody: hasBody(syntaxLines),
-    noImportRefs: requirement && syntaxLines.some(line => /Imported[ \t\r\f\v]+(from|requirement)|REQUIREMENTS\.md|USE_CASES\.md|source_refs:/i.test(line)) && !hasSourceRefs(syntaxLines),
-    behaviorProblems: relatedBehaviorProblems(lines, syntaxLines, fields.get('related_behaviors')),
+    importLines: requirement && !hasSourceRefs(syntaxLines) ? lines : [],
+    behaviors: relatedBehaviors(lines, syntaxLines, fields.get('related_behaviors')),
   };
 }
-function indexItems(records, scalar, spaceLines) {
+function indexItems(items, scalar, generatedIds) {
   const byId = new Map();
   const byStem = new Map();
   const byKey = new Map();
-  const items = records.map(record => {
-    const item = readItem(record, scalar, spaceLines);
+  for (const item of items) {
+    if (item.readError) fail(`${item.file} could not be read (${item.readError})`);
     const { id, stem, key } = item;
     if (id) {
       if (byId.has(id)) item.duplicateIdentity = id;
@@ -388,19 +425,18 @@ function indexItems(records, scalar, spaceLines) {
     // when the later record already duplicates an ID).
     if (byStem.has(stem) && !item.duplicateIdentity) item.duplicateIdentity = id || stem;
     else byStem.set(stem, item);
-    if (item.requirement && !inactive(item.status) && !scalar.blank(key) && !generatedId.test(key)) {
+    if (item.requirement && !inactive(item.status) && !scalar.blank(key) && !generatedIds.has(key)) {
       if (byKey.has(key)) item.duplicateKey = true;
       else byKey.set(key, item);
     }
-    return item;
-  });
-  return { items, byId, byStem };
+  }
+  return { byId, byStem };
 }
 
 const manifests = new Map();
-function validateManifest(dir, record, scalar) {
+function validateManifest(dir, record, scalar, repoIds) {
   const repo = baseName(dir);
-  if (!validRepo(repo)) return fail(`${dir} has invalid repo id directory name`);
+  if (!repoIds.has(repo)) return fail(`${dir} has invalid repo id directory name`);
   if (!record) return fail(`${dir} is missing REPO.md`);
   const { file, readError } = record;
   if (readError) fail(`${file} could not be read (${readError})`);
@@ -409,7 +445,7 @@ function validateManifest(dir, record, scalar) {
   manifests.set(repo, { id, status });
   if (!id) fail(`${file} is missing repo_id`);
   else {
-    if (!validRepo(id)) fail(`${file} has invalid repo_id ${id}`);
+    if (!repoIds.has(id)) fail(`${file} has invalid repo_id ${id}`);
     if (id !== repo) fail(`${file} repo_id ${id} does not match directory ${repo}`);
   }
   if (!['active', 'inactive', 'retired'].includes(status)) fail(`${file} has invalid status ${status}`);
@@ -433,13 +469,13 @@ function probeTest(file) {
   }
   return testProbes.get(file);
 }
-function validateIssue(item) {
+function validateIssue(item, repoIds) {
   const { file, fields, status, repo } = item;
   if (!fields.has('current')) fail(`${file} issue item is missing current history pointer`);
   if (!fields.has('events')) fail(`${file} issue item is missing events history`);
   if (!fields.has('messages')) fail(`${file} issue item is missing messages history`);
   if (repo) {
-    if (!validRepo(repo)) fail(`${file} is under invalid repo id ${repo}`);
+    if (!repoIds.has(repo)) fail(`${file} is under invalid repo id ${repo}`);
     else {
       const facts = manifests.get(repo);
       if (!facts) fail(`${file} is under unregistered repo id ${repo}`);
@@ -459,29 +495,32 @@ function validateIssue(item) {
   }
   if (strict === '1' && status !== 'done' && status !== 'closed') fail(`${file} is not done or closed (status: ${status})`);
   if (status === 'closed') {
-    if (bool(item.reviewed) !== 'yes') fail(`${file} is closed but reviewed is not true`);
-    if (bool(item.verified) !== 'yes') fail(`${file} is closed but verified is not true`);
+    if (item.reviewed !== 'yes') fail(`${file} is closed but reviewed is not true`);
+    if (item.verified !== 'yes') fail(`${file} is closed but verified is not true`);
   }
 }
-function validateItem(item, scalar) {
+function validateItem(item, scalar, { generatedIds, behaviorIds, importMarkers, repoIds }) {
   const { file, id, type, canonical, status, fields, requirement } = item;
   if (!id) fail(`${file} is missing id`);
   if (!type) fail(`${file} is missing type`);
   if (!status) fail(`${file} is missing status`);
   if (fields.has('issue_type')) fail(`${file} uses legacy issue_type metadata; use category`);
-  for (const problem of item.behaviorProblems) fail(`${file} ${problem}`);
+  if (item.behaviors.problem) fail(`${file} ${item.behaviors.problem}`);
+  for (const ref of item.behaviors.refs ?? []) {
+    if (!behaviorIds.has(ref)) fail(`${file} related_behaviors entry has invalid BHV ID shape: ${ref}`);
+  }
   if (item.duplicateIdentity) fail(`${file} duplicates item id ${item.duplicateIdentity}`);
 
-  const format = generatedId.exec(id);
-  if (format) {
+  if (generatedIds.has(id)) {
     if (item.stem !== id) fail(`${file} filename stem must equal new-format id ${id}`);
-    if (format[1] !== item.code) fail(`${file} id type code ${format[1]} does not match type ${type} (${item.code})`);
+    const code = id.split('-')[1];
+    if (code !== item.code) fail(`${file} id type code ${code} does not match type ${type} (${item.code})`);
   } else if (warnLegacy === '1') warn(`${file} uses legacy item id ${id}`);
 
   if (requirement) {
     if (!file.startsWith('requirements/')) fail(`${file} requirement item must live under the root requirements directory`);
     if (scalar.blank(item.key)) fail(`${file} requirement item is missing requirement_key`);
-    else if (generatedId.test(item.key)) fail(`${file} requirement_key ${item.key} looks like a generated coordination item id; use a stable public requirement key`);
+    else if (generatedIds.has(item.key)) fail(`${file} requirement_key ${item.key} looks like a generated coordination item id; use a stable public requirement key`);
     else if (item.duplicateKey) fail(`${file} duplicates active requirement_key ${item.key}`);
     if (scalar.blank(item.kind)) fail(`${file} requirement item is missing requirement_kind`);
     if (scalar.blank(item.domain)) fail(`${file} requirement item is missing domain`);
@@ -498,7 +537,7 @@ function validateItem(item, scalar) {
       if (fields.has(history)) fail(`${file} ${kind} item must not contain top-level ${history} history`);
     }
   }
-  if (item.issue) validateIssue(item);
+  if (item.issue) validateIssue(item, repoIds);
   if (!item.testable) fail(`${file} must declare testable: yes or testable: no`);
   else if (item.testable === 'yes') {
     if (!item.issue || !item.repo || item.repo === selectedRepo) {
@@ -508,7 +547,7 @@ function validateItem(item, scalar) {
       else if (result === 'not-executable') fail(`${test} must be executable`);
     }
   } else if (scalar.blank(item.note)) fail(`${file} has testable: no but no testability_note`);
-  if (item.noImportRefs) fail(`${file} is an imported requirement but has no source_refs entries`);
+  if (item.importLines.some(line => importMarkers.has(line))) fail(`${file} is an imported requirement but has no source_refs entries`);
 }
 function validateTest(file, byId, byStem) {
   const id = baseName(file).slice(0, -3);
@@ -529,12 +568,27 @@ for (const removed of ['WORKSPACE.md', 'workspace', 'projects']) {
 const manifestRecords = new Map();
 for (const dir of repos) {
   const file = `${dir}/REPO.md`;
-  if (validRepo(baseName(dir)) && isFile(file)) manifestRecords.set(dir, readRecord(file, true));
+  if (isFile(file)) manifestRecords.set(dir, readRecord(file, true));
 }
 const itemRecords = files.map(file => readRecord(file));
 const scalar = normalizeScalars([...manifestRecords.values(), ...itemRecords]);
-for (const dir of repos) validateManifest(dir, manifestRecords.get(dir), scalar);
-const { items, byId, byStem } = indexItems(itemRecords, scalar, localeSpaceLines(itemRecords));
-for (const item of items) validateItem(item, scalar);
+const repoNames = repos.map(baseName);
+for (const record of manifestRecords.values()) repoNames.push(scalar.get(record, 'repo_id'));
+// Match coord_repo_id_is_valid's extra restrictions as well as its ERE.
+const repoIds = matchingLines(repoNames.filter(id =>
+  !id.includes('..') && !id.startsWith('.') && !id.endsWith('-') && !/[\/\n]/.test(id)), repoId);
+for (const dir of repos) validateManifest(dir, manifestRecords.get(dir), scalar, repoIds);
+const spaceLines = localeSpaceLines(itemRecords);
+const caseValues = [...new Set(itemRecords.flatMap(record => caseFields.map(name => scalar.get(record, name))))];
+const lowered = recaseLines(caseValues, false);
+const lower = new Map(caseValues.map((value, i) => [value, lowered[i]]));
+const typeFacts = normalizeTypes(itemRecords.map(record => lower.get(scalar.get(record, 'type'))));
+const items = itemRecords.map(record => readItem(record, scalar, spaceLines, lower, typeFacts));
+const generatedIds = matchingLines(items.flatMap(item => [item.id, item.key]), generatedId);
+const behaviorIds = matchingLines(items.flatMap(item => item.behaviors.refs ?? []), behaviorId);
+const importMarkers = matchingLines(items.flatMap(item => item.importLines), importMarker, posixImportMarker);
+const { byId, byStem } = indexItems(items, scalar, generatedIds);
+const checks = { generatedIds, behaviorIds, importMarkers, repoIds };
+for (const item of items) validateItem(item, scalar, checks);
 for (const test of tests) validateTest(test, byId, byStem);
 console.log(`${failures} ${warnings} ${items.length}`);

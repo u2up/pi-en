@@ -240,6 +240,70 @@ byte_fixture() (
   run raw-byte-orphan
 )
 
+case_fixture() (
+  lint="$1"
+  export LC_ALL="$2"
+  rm -rf "$coord" "$project"
+  mkdir -p "$coord/requirements" "$project"
+  git init -q "$coord"
+  local file="$coord/requirements/one.yaml"
+  printf '%s\n' 'id: legacy-one' 'type: functional-requirement' 'status: active' \
+    'testable: no' 'testability_note: Fixture.' 'requirement_class: functional' \
+    'requirement_kind: fixture' 'domain: fixture' 'requirement_key: RQ-001' 'body: |-' >"$tmp/header"
+  cp "$tmp/header" "$file"
+  printf '  \304\261mported from example.\n' >>"$file"
+  run dotless-import --all-repos
+  printf 'source_refs:\n  - example\n' >>"$file"
+  run dotless-import-with-reference --all-repos
+  cp "$tmp/header" "$file"
+  printf '  imported from example.\n' >>"$file"
+  run ascii-import --all-repos
+
+  rm "$file"
+  mkdir "$coord/notes"
+  printf '%s\n' 'id: legacy-type' 'type: ISSUE' 'status: done' 'testable: no' \
+    'testability_note: Fixture.' >"$coord/notes/legacy.yaml"
+  run uppercase-issue-type --all-repos
+)
+
+collation_fixture() (
+  lint="$1"
+  export LC_ALL="$2"
+  rm -rf "$coord" "$project"
+  mkdir -p "$coord"/{notes,requirements} "$project"
+  git init -q "$coord"
+  local key=$'CAF\303\211' repo=$'caf\303\251' item=FIX-ISS-20260101-000000-001
+  printf '%s\n' "id: $key-NOTE-20260101-000000-001" 'type: note' 'status: active' \
+    'testable: no' 'testability_note: Fixture.' >"$coord/notes/legacy.yaml"
+  printf '%s\n' 'id: legacy-one' 'type: functional-requirement' 'status: active' \
+    'testable: no' 'testability_note: Fixture.' 'requirement_class: functional' \
+    'requirement_kind: fixture' 'domain: fixture' "requirement_key: $key-FRQ-20260101-000000-001" \
+    'body: |-' '  Fixture.' "related_behaviors: [$key-BHV-20260101-000000-001]" \
+    >"$coord/requirements/one.yaml"
+  cp "$coord/requirements/one.yaml" "$coord/requirements/two.yaml"
+  sed -i 's/^id:.*/id: legacy-two/' "$coord/requirements/two.yaml"
+  run collated-ids-and-refs --all-repos --warn-legacy-ids
+
+  rm -r "$coord"/{notes,requirements}
+  mkdir -p "$coord/notes" "$project/tests/items/${repo}s"
+  printf '%s\n' 'id: LEGACY-CAF-20260101-000000-001' "type: $repo" 'status: active' \
+    'testable: yes' >"$coord/notes/LEGACY-CAF-20260101-000000-001.yaml"
+  touch "$project/tests/items/${repo}s/LEGACY-CAF-20260101-000000-001.sh"
+  chmod +x "$project/tests/items/${repo}s/LEGACY-CAF-20260101-000000-001.sh"
+  run collated-custom-type --all-repos
+
+  rm -r "$coord/notes" "$project/tests/items/${repo}s"
+  mkdir -p "$coord/repos/$repo/issues/done" "$project/tests/items/issues"
+  printf '%s\n' '---' "repo_id: $repo" 'status: active' '---' >"$coord/repos/$repo/REPO.md"
+  printf '%s\n' "id: $item" 'type: issue' 'status: done' 'testable: yes' \
+    'current: {}' 'events: []' 'messages: []' >"$coord/repos/$repo/issues/done/$item.yaml"
+  run collated-repo-unselected --all-repos
+  run collated-repo-missing-test --repo-id "$repo"
+  touch "$project/tests/items/issues/$item.sh"
+  chmod +x "$project/tests/items/issues/$item.sh"
+  run collated-repo-selected --repo-id "$repo"
+)
+
 fixture="${2:-$repo_root/scripts/pi-en-coord-lint}"
 # Compare directly with the old linter by passing --transcript /absolute/lint/path.
 # Emit the extra fixtures separately: one contains literal non-UTF-8 bytes,
@@ -248,6 +312,8 @@ case "${1:-}" in
   --transcript) transcript "$fixture"; exit ;;
   --byte-transcript) byte_fixture "$fixture" "${3:-C}"; exit ;;
   --locale-transcript) locale_fixture "$fixture" "${3:-C.utf8}"; exit ;;
+  --case-transcript) case_fixture "$fixture" "${3:-C.utf8}"; exit ;;
+  --collation-transcript) collation_fixture "$fixture" "${3:-en_US.UTF-8}"; exit ;;
 esac
 transcript "$fixture" >"$tmp/actual"
 diff -u "$repo_root/tests/fixtures/coord-lint-parity.txt" "$tmp/actual"
@@ -279,6 +345,39 @@ if [ -n "$utf8_locale" ]; then
   diff -u "$repo_root/tests/fixtures/coord-lint-locale-utf8.txt" "$tmp/actual"
 else
   printf 'SKIP: no UTF-8 locale recognizes U+3000 as POSIX whitespace\n' >&2
+fi
+
+case_fixture "$fixture" C >"$tmp/actual"
+diff -u "$repo_root/tests/fixtures/coord-lint-case-c.txt" "$tmp/actual"
+case_locale=''
+for candidate in "$utf8_locale" C.utf8 C.UTF-8 en_US.UTF-8; do
+  [ -n "$candidate" ] || continue
+  if [ "$(printf '\304\261mported\nimported\n' | LC_ALL="$candidate" grep -ic '^Imported$')" -eq 2 ]; then
+    case_locale="$candidate"
+    break
+  fi
+done
+if [ -n "$case_locale" ]; then
+  case_fixture "$fixture" "$case_locale" >"$tmp/actual"
+  diff -u "$repo_root/tests/fixtures/coord-lint-case-utf8.txt" "$tmp/actual"
+else
+  printf 'SKIP: no UTF-8 test locale folds both lowercase i variants to I\n' >&2
+fi
+
+if [ "$(printf '\304\261mported\nimported\n' | LC_ALL=tr_TR.UTF-8 grep -ic '^Imported$')" -eq 1 ] &&
+   printf '\304\261mported\n' | LC_ALL=tr_TR.UTF-8 grep -iq '^Imported$'; then
+  case_fixture "$fixture" tr_TR.UTF-8 >"$tmp/actual"
+  diff -u "$repo_root/tests/fixtures/coord-lint-case-tr.txt" "$tmp/actual"
+else
+  printf 'SKIP: Turkish UTF-8 test locale unavailable\n' >&2
+fi
+
+collation_locale="${COORD_LINT_TEST_COLLATION_LOCALE:-en_US.UTF-8}"
+if printf 'CAF\303\211\n' | LC_ALL="$collation_locale" grep -Eq '^[A-Z]+$'; then
+  collation_fixture "$fixture" "$collation_locale" >"$tmp/actual"
+  diff -u "$repo_root/tests/fixtures/coord-lint-collation-en-us.txt" "$tmp/actual"
+else
+  printf 'SKIP: %s does not provide the expected accented POSIX ranges\n' "$collation_locale" >&2
 fi
 
 # Install with a host PATH containing the install/coordination tools, but no

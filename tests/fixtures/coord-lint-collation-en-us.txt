@@ -1,0 +1,26 @@
+[collated-ids-and-refs] exit=1
+stdout:
+stderr:
+pi-en-coord-lint: FAIL: notes/legacy.yaml filename stem must equal new-format id CAFÉ-NOTE-20260101-000000-001
+pi-en-coord-lint: WARN: requirements/one.yaml uses legacy item id legacy-one
+pi-en-coord-lint: FAIL: requirements/one.yaml requirement_key CAFÉ-FRQ-20260101-000000-001 looks like a generated coordination item id; use a stable public requirement key
+pi-en-coord-lint: WARN: requirements/two.yaml uses legacy item id legacy-two
+pi-en-coord-lint: FAIL: requirements/two.yaml requirement_key CAFÉ-FRQ-20260101-000000-001 looks like a generated coordination item id; use a stable public requirement key
+pi-en-coord-lint: 3 failure(s), 2 warning(s), 3 item(s) checked
+[collated-custom-type] exit=0
+stdout:
+pi-en-coord-lint: ok (1 item(s), 0 warning(s))
+stderr:
+[collated-repo-unselected] exit=0
+stdout:
+pi-en-coord-lint: ok (1 item(s), 0 warning(s))
+stderr:
+[collated-repo-missing-test] exit=1
+stdout:
+stderr:
+pi-en-coord-lint: FAIL: repos/café/issues/done/FIX-ISS-20260101-000000-001.yaml is testable but missing <fixture>/project/tests/items/issues/FIX-ISS-20260101-000000-001.sh
+pi-en-coord-lint: 1 failure(s), 0 warning(s), 1 item(s) checked
+[collated-repo-selected] exit=0
+stdout:
+pi-en-coord-lint: ok (1 item(s), 0 warning(s))
+stderr:

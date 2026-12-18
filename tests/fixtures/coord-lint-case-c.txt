@@ -1,0 +1,21 @@
+[dotless-import] exit=0
+stdout:
+pi-en-coord-lint: ok (1 item(s), 0 warning(s))
+stderr:
+[dotless-import-with-reference] exit=0
+stdout:
+pi-en-coord-lint: ok (1 item(s), 0 warning(s))
+stderr:
+[ascii-import] exit=1
+stdout:
+stderr:
+pi-en-coord-lint: FAIL: requirements/one.yaml is an imported requirement but has no source_refs entries
+pi-en-coord-lint: 1 failure(s), 0 warning(s), 1 item(s) checked
+[uppercase-issue-type] exit=1
+stdout:
+stderr:
+pi-en-coord-lint: FAIL: notes/legacy.yaml issue item is missing current history pointer
+pi-en-coord-lint: FAIL: notes/legacy.yaml issue item is missing events history
+pi-en-coord-lint: FAIL: notes/legacy.yaml issue item is missing messages history
+pi-en-coord-lint: FAIL: notes/legacy.yaml issue item is not under a valid issues status directory
+pi-en-coord-lint: 4 failure(s), 0 warning(s), 1 item(s) checked
