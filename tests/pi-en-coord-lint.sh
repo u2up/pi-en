@@ -11,7 +11,9 @@ trap 'rm -rf "$tmp"' EXIT
 
 export HOME="$tmp/home"
 unset PI_EN_COORD_REMOTE PI_EN_COORD_WORKSPACE \
-  PI_EN_COORD_DIR PI_EN_COORD_AGENT_ID PI_EN_COORD_PROJECT PI_EN_COORD_PROJECT_KEY PI_EN_COORD_ROLE
+  PI_EN_COORD_DIR PI_EN_COORD_AGENT_ID PI_EN_COORD_PROJECT PI_EN_COORD_PROJECT_KEY PI_EN_COORD_ROLE \
+  PI_EN_COORD_LINT_ROOT_ISSUES PI_EN_COORD_LINT_CACHE_DIR PI_EN_COORD_LINT_CACHE_DEBUG \
+  PI_EN_COORD_LINT_CACHE PI_EN_COORD_LINT_VERSION_SALT
 mkdir -p "$HOME" "$tmp/project"
 git config --global user.name "Coordination Test"
 git config --global user.email "coordination-test@example.invalid"
@@ -324,94 +326,61 @@ if pi-en-coord-lint \
 fi
 chmod +x "tests/items/issues/$item_id.sh"
 
-cat >"$tmp/counting-lib.sh" <<EOF_LIB
-. "$repo_root/scripts/pi-en-coord-lib.sh"
-eval "\$(declare -f coord_item_find_files | sed '1s/coord_item_find_files/coord_item_find_files_real/')"
-coord_item_find_files() {
-  printf x >>"\$PI_EN_COORD_LINT_FIND_COUNT_FILE"
-  coord_item_find_files_real "\$@"
+# Observe filesystem calls only within the scan process (not repo selection or
+# the separate coverage generator). Both duplicate issues probe the same path.
+cat >"$tmp/trace-scan.cjs" <<'NODE'
+if (process.argv[1]?.endsWith('/pi-en-coord-lint-scan.cjs')) {
+  const fs = require('node:fs');
+  fs.appendFileSync(process.env.LINT_IO_LOG, 'scan\n');
+  for (const fn of ['readFileSync', 'readdirSync', 'statSync', 'accessSync']) {
+    const original = fs[fn];
+    fs[fn] = function (file, ...args) {
+      fs.appendFileSync(process.env.LINT_IO_LOG, `${fn} ${file}\n`);
+      return original.call(this, file, ...args);
+    };
+  }
 }
-EOF_LIB
-: >"$tmp/find-count"
-PI_EN_COORD_LIB="$tmp/counting-lib.sh" \
-PI_EN_COORD_LINT_FIND_COUNT_FILE="$tmp/find-count" \
-  pi-en-coord-lint \
-    --coord-dir .pi-en/coordination \
-    --project-root . >/dev/null
-find_call_count="$(wc -c <"$tmp/find-count" | tr -d ' ')"
-if [ "$find_call_count" != "1" ]; then
-  printf 'expected lint to build one item index, saw %s item scans\n' \
-    "$find_call_count" >&2
+NODE
+duplicate_path=".pi-en/coordination/repos/pi-en/issues/open/${item_id}-duplicate.yaml"
+cp ".pi-en/coordination/$item_path" "$duplicate_path"
+if NODE_OPTIONS="--require=$tmp/trace-scan.cjs" LINT_IO_LOG="$tmp/io-log" \
+   pi-en-coord-lint --coord-dir .pi-en/coordination --project-root . >"$tmp/duplicate.out" 2>"$tmp/duplicate.err"; then
+  printf 'expected lint to fail for duplicate item IDs\n' >&2
   exit 1
 fi
+grep -q 'duplicates item id' "$tmp/duplicate.err"
+{
+  (cd .pi-en/coordination && find repos requirements todos -type f \( -name '*.yaml' -o -name REPO.md \) -printf 'readFileSync %p\n')
+  printf '%s\n' scan "readdirSync $tmp/project/tests/items" \
+    "readdirSync $tmp/project/tests/items/issues" \
+    "statSync $tmp/project/tests/items/issues/$item_id.sh" \
+    "accessSync $tmp/project/tests/items/issues/$item_id.sh"
+} | LC_ALL=C sort >"$tmp/io-expected"
+grep -E '^(scan$|readFileSync (repos/|requirements/|todos/|.*/tests/items/)|[^ ]+ .*/tests/items(/|$))' "$tmp/io-log" \
+  | LC_ALL=C sort >"$tmp/io-actual"
+diff -u "$tmp/io-expected" "$tmp/io-actual"
 
-cache_dir="$tmp/lint-cache"
-PI_EN_COORD_LINT_CACHE_DIR="$cache_dir" \
-PI_EN_COORD_LINT_CACHE_DEBUG=1 \
-  pi-en-coord-lint \
-    --coord-dir .pi-en/coordination \
-    --project-root . >/dev/null 2>"$tmp/cache-warm.err"
-grep -q 'cache: miss ' "$tmp/cache-warm.err"
-PI_EN_COORD_LINT_CACHE_DIR="$cache_dir" \
-PI_EN_COORD_LINT_CACHE_DEBUG=1 \
-  pi-en-coord-lint \
-    --coord-dir .pi-en/coordination \
-    --project-root . >/dev/null 2>"$tmp/cache-hit.err"
-grep -q 'cache: hit ' "$tmp/cache-hit.err"
-
-(
+# All retired knobs give a diagnostic, and never read/write existing caches.
+# Full lint still sees the duplicate on a relative entrypoint invocation.
+mkdir -p "$tmp/lint-cache/items"
+printf 'malformed old cache entry\n' >"$tmp/lint-cache/items/old.env"
+cp -R "$tmp/lint-cache" "$tmp/expected-cache"
+if (
   cd "$repo_root"
-  PI_EN_COORD_LINT_CACHE_DIR="$tmp/relative-lint-cache" \
-  PI_EN_COORD_LINT_CACHE_DEBUG=1 \
-    scripts/pi-en-coord-lint \
-      --coord-dir "$tmp/project/.pi-en/coordination" \
-      --project-root "$tmp/project" >/dev/null 2>"$tmp/cache-relative-script.err"
-)
-grep -q 'cache: miss ' "$tmp/cache-relative-script.err"
-
-cp ".pi-en/coordination/$item_path" "$tmp/cache-item.clean.yaml"
-printf '# cache invalidation marker\n' >>".pi-en/coordination/$item_path"
-PI_EN_COORD_LINT_CACHE_DIR="$cache_dir" \
-PI_EN_COORD_LINT_CACHE_DEBUG=1 \
-  pi-en-coord-lint \
-    --coord-dir .pi-en/coordination \
-    --project-root . >/dev/null 2>"$tmp/cache-item-change.err"
-grep -q "cache: miss $item_path" "$tmp/cache-item-change.err"
-cp "$tmp/cache-item.clean.yaml" ".pi-en/coordination/$item_path"
-
-PI_EN_COORD_LINT_CACHE_DIR="$cache_dir" \
-PI_EN_COORD_LINT_CACHE_DEBUG=1 \
-PI_EN_COORD_LINT_VERSION_SALT=changed-linter-version \
-  pi-en-coord-lint \
-    --coord-dir .pi-en/coordination \
-    --project-root . >/dev/null 2>"$tmp/cache-version-change.err"
-grep -q 'cache: miss ' "$tmp/cache-version-change.err"
-
-cache_entry="$(find "$cache_dir/items" -type f | sort | head -n 1)"
-printf 'touch %s/cache-pwned\nnot valid shell syntax ***\n' "$tmp" >"$cache_entry"
-PI_EN_COORD_LINT_CACHE_DIR="$cache_dir" \
-PI_EN_COORD_LINT_CACHE_DEBUG=1 \
-  pi-en-coord-lint \
-    --coord-dir .pi-en/coordination \
-    --project-root . >/dev/null 2>"$tmp/cache-corrupt.err"
-grep -q 'cache: fallback corrupt ' "$tmp/cache-corrupt.err"
-if [ -e "$tmp/cache-pwned" ]; then
-  printf 'expected corrupt lint cache to be parsed as data, not executed\n' >&2
+  PI_EN_COORD_LINT_CACHE_DIR="$tmp/lint-cache" PI_EN_COORD_LINT_CACHE_DEBUG=1 \
+  PI_EN_COORD_LINT_CACHE=0 PI_EN_COORD_LINT_VERSION_SALT=unused \
+    scripts/pi-en-coord-lint --coord-dir "$tmp/project/.pi-en/coordination" \
+      --project-root "$tmp/project" >"$tmp/cache.out" 2>"$tmp/cache.err"
+); then
+  printf 'expected uncached lint to fail for duplicate item IDs\n' >&2
   exit 1
 fi
-
-cached_duplicate_path=".pi-en/coordination/repos/pi-en/issues/open/${item_id}-duplicate.yaml"
-cp ".pi-en/coordination/$item_path" "$cached_duplicate_path"
-if PI_EN_COORD_LINT_CACHE_DIR="$cache_dir" \
-   PI_EN_COORD_LINT_CACHE_DEBUG=1 \
-     pi-en-coord-lint \
-       --coord-dir .pi-en/coordination \
-       --project-root . >/dev/null 2>"$tmp/cache-duplicate.err"; then
-  printf 'expected cached lint to fail for duplicate item IDs\n' >&2
-  exit 1
-fi
-grep -q 'duplicates item id' "$tmp/cache-duplicate.err"
-grep -q 'cache: hit ' "$tmp/cache-duplicate.err"
-rm "$cached_duplicate_path"
+for cache_var in PI_EN_COORD_LINT_CACHE_DIR PI_EN_COORD_LINT_CACHE_DEBUG \
+  PI_EN_COORD_LINT_CACHE PI_EN_COORD_LINT_VERSION_SALT; do
+  grep -Fq "$cache_var is deprecated and ignored" "$tmp/cache.err"
+done
+grep -q 'duplicates item id' "$tmp/cache.err"
+diff -r "$tmp/expected-cache" "$tmp/lint-cache"
+rm "$duplicate_path"
 
 printf 'agent coordination lint tests passed\n'

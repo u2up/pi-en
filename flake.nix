@@ -508,13 +508,20 @@
             pi-en-coord-status --help >/dev/null
           '';
 
-          pi-en-coordination-smoke = smokeCheck "pi-en-coordination-smoke" [ piCoordination ] ''
+          pi-en-coordination-smoke = smokeCheck "pi-en-coordination-smoke" [ piCoordination pkgs.git ] ''
             command -v pi-en-coord-status >/dev/null
             command -v pi-en-coord-repo >/dev/null
             command -v pi-en-coord-lint >/dev/null
             command -v pi-en-bootstrap-coordination >/dev/null
             pi-en-coord-lint --help >/dev/null
             pi-en-bootstrap-coordination --help >/dev/null
+            git init -q coord
+            mkdir -p coord/notes project
+            printf '%s\n' 'id: SMOKE-NOTE-20260101-000000-001' 'type: note' \
+              'status: active' 'testable: no' 'testability_note: Nix package smoke test.' \
+              > coord/notes/SMOKE-NOTE-20260101-000000-001.yaml
+            pi-en-coord-lint --coord-dir coord --project-root project --all-repos \
+              | grep -Fx 'pi-en-coord-lint: ok (1 item(s), 0 warning(s))'
           '';
 
           pien-codex-app-smoke = smokeCheck "pien-codex-app-smoke" [ pkgs.git ] ''

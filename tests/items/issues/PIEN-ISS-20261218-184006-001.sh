@@ -1,0 +1,192 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd -P)"
+export PATH="$repo_root/scripts:$PATH" LC_ALL=C
+unset PI_EN_COORD_LIB PI_EN_COORD_DIR PI_EN_COORD_REPO_ID PI_EN_COORD_PROJECT_ROOT \
+  PI_EN_COORD_LINT_ROOT_ISSUES PI_EN_COORD_LINT_CACHE PI_EN_COORD_LINT_CACHE_DIR \
+  PI_EN_COORD_LINT_CACHE_DEBUG PI_EN_COORD_LINT_VERSION_SALT
+
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+coord="$tmp/coord"
+project="$tmp/project"
+selected=FIX-ISS-20260101-000000-001
+sibling=FIX-ISS-20260101-000000-002
+req=FIX-FRQ-20260101-000000-001
+
+good_fixture() {
+  mkdir -p "$coord"/{issues/open,notes,todos,requirements,repos/alpha/issues/closed,repos/beta/issues/open} \
+    "$project"/{tests/items/issues,designs,scripts}
+  git init -q "$coord"
+  printf 'repo_id: alpha\n' >"$project/.pi-en-coordination.yaml"
+  printf '%s\n' '---' "repo_id: 'alpha'" 'aliases:' '  - old-alpha' '---' 'status: retired' >"$coord/repos/alpha/REPO.md"
+  printf '%s\n' '---' 'repo_id: beta' 'status: active' '---' >"$coord/repos/beta/REPO.md"
+  printf '%s\n' "id: $selected" 'type: Issues' 'status: closed' 'reviewed: "TrUe"' 'verified: 1' \
+    'testable: Yes' 'current: {}' 'events: []' 'messages: []' >"$coord/repos/alpha/issues/closed/$selected.yaml"
+  printf '%s\n' "id: $sibling" 'type: issue' 'status: open' 'testable: yes' \
+    'current: {}' 'events: []' 'messages: []' >"$coord/repos/beta/issues/open/$sibling.yml"
+  cat >"$coord/issues/open/old-issue.yml" <<'YAML'
+---
+id: 'old-issue'
+type: "issue"
+status: 'claimed'
+testable: 'FALSE'
+testability_note: 'Doesn''t contain a test.'
+current: {}
+events: []
+---
+messages: []
+status: done
+YAML
+  cat >"$coord/todos/old-todo.yml" <<'YAML'
+id: "legacy-todo"
+type: todos
+status: open
+testable: no
+testability_note: 'null'
+body: |-
+  Legacy TODO.
+YAML
+  printf '%s\n' "id: $req" 'type: functional_reqs' 'status: active' 'testable: no' \
+    'testability_note: Imported from REQUIREMENTS.md.' 'source_refs:' '  - "REQUIREMENTS.md#one"' \
+    'requirement_key: FRQ-001' 'requirement_class: functional' 'requirement_kind: detailed-behavior' \
+    'domain: fixture' 'body: |-' '  Fixture requirement.' \
+    'related_behaviors: [' "  'FIX-BHV-20260101-000000-001', # local" \
+    '  FIX-BHV-20260101-000000-002' ']' >"$coord/requirements/$req.yaml"
+  cat >"$coord/notes/stem-linked.yml" <<'YAML'
+id: old-note-id
+type: note
+status: active
+testable: no
+testability_note: Review only.
+YAML
+  # MD and symlink items aren't part of the scan; symlink test evidence is
+  # allowed at the expected path, but isn't inventoried as a regular script.
+  printf 'not an item\n' >"$coord/notes/ignored.md"
+  ln -s ignored.md "$coord/notes/symlink.yaml"
+  touch "$project/evidence"
+  chmod +x "$project/evidence"
+  ln -s ../../../../project/evidence "$project/tests/items/issues/$selected.sh"
+  mkdir "$project/tests/items/notes"
+  touch "$project/tests/items/notes/stem-linked.sh"
+  cat >"$project/designs/fixture.md" <<EOF_DESIGN
+# Fixture
+
+## Covers
+
+| Requirement | Coordination item |
+|-------------|-------------------|
+| FRQ-001 | $req |
+EOF_DESIGN
+}
+
+bad_fixture() {
+  local missing=FIX-ISS-20260101-000000-003 broken=FIX-ISS-20260101-000000-004
+  touch "$coord/WORKSPACE.md"
+  mkdir -p "$coord/workspace" "$coord/projects" "$coord/repos/Bad" \
+    "$coord/repos/no-manifest/issues/done" "$coord/repos/retired/issues/done" \
+    "$project/tests/items/issues/open"
+  printf '%s\n' '---' 'repo_id: Wrong' 'status: typo' '---' >"$coord/repos/retired/REPO.md"
+  cat >"$coord/repos/retired/issues/done/mismatch.yaml" <<'YAML'
+id: legacy-mismatch
+type: issue
+status: open # literal scalar comment
+testable: constructor
+issue_type: bug
+related_behaviors:
+  invalid: mapping
+YAML
+  cp "$coord/repos/retired/issues/done/mismatch.yaml" "$coord/repos/no-manifest/issues/done/mismatch.yml"
+  sed -i 's/^reviewed:.*/reviewed: no/; s/^verified:.*/verified: null/' "$coord/repos/alpha/issues/closed/$selected.yaml"
+  cp "$coord/repos/alpha/issues/closed/$selected.yaml" "$coord/repos/alpha/issues/closed/duplicate-id.yaml"
+  printf '%s\n' "id: $missing" 'type: issue' 'status: claimed' 'testable: yes' 'current: {}' \
+    'events: []' 'messages: []' >"$coord/repos/alpha/issues/closed/$missing.yaml"
+  sed "s/$missing/$broken/" "$coord/repos/alpha/issues/closed/$missing.yaml" >"$coord/repos/alpha/issues/closed/$broken.yaml"
+  touch "$project/tests/items/issues/$broken.sh" "$project/tests/items/issues/orphan.sh" \
+    "$project/tests/items/issues/open/$missing.sh"
+  # The inactive key is not a duplicate; an open key still is (even though
+  # design coverage only checks status: active).
+  sed 's/^id:.*/id: legacy-closed/; s/^status:.*/status: superseded/' \
+    "$coord/requirements/$req.yaml" >"$coord/requirements/legacy-closed.yml"
+  sed 's/^id:.*/id: legacy-open/; s/^status:.*/status: open/; /^domain:/d; /^source_refs:/,+1d' \
+    "$coord/requirements/$req.yaml" >"$coord/requirements/legacy-open.yml"
+  printf 'current: {}\nmessages: []\n' >>"$coord/requirements/legacy-open.yml"
+  printf 'events: []\n' >>"$coord/todos/old-todo.yml"
+  printf '%s\n' "id: $req" 'type: note' 'status: active' 'testable: no' 'testability_note: ~' \
+    'related_behaviors: [FIX-BHV-20260101-000000-003, ]' >"$coord/notes/new-shape.yaml"
+  sed 's/^id:.*/id: old-note-distinct-id/' "$coord/notes/stem-linked.yml" \
+    >"$coord/notes/stem-linked.yaml"
+  sed -i "s/$req/FIX-FRQ-20260101-000000-999/" "$project/designs/fixture.md"
+}
+
+run() {
+  local name="$1" code=0
+  shift
+  (cd "$project" && "$lint" --coord-dir "$coord" --project-root . "$@") >"$tmp/out" 2>"$tmp/err" || code=$?
+  printf '[%s] exit=%s\nstdout:\n' "$name" "$code"
+  sed -e "s@$tmp@<fixture>@g" -e 's/ $/<SP>/' "$tmp/out"
+  printf 'stderr:\n'
+  sed -e "s@$tmp@<fixture>@g" -e 's/ $/<SP>/' "$tmp/err"
+}
+
+transcript() (
+  lint="$1"
+  rm -rf "$coord" "$project"
+  good_fixture
+  run inferred
+  run repo-alias --repo-id old-alpha --warn-legacy-ids
+  run strict --require-done-or-closed
+  PI_EN_COORD_LINT_ROOT_ISSUES=fail run migration-fail
+  run all-repos --all-repos
+  touch "$project/tests/items/issues/$sibling.sh"
+  run all-repos-with-sibling-test --all-repos
+  run all-repos-selected --all-repos --repo-id alpha
+  run explicit-sibling --repo-id beta
+  rm "$project/tests/items/issues/$sibling.sh" "$project/.pi-en-coordination.yaml"
+  run no-selection
+  printf 'repo_id: alpha\n' >"$project/.pi-en-coordination.yaml"
+  # A project helper takes precedence over the real helper found on PATH.
+  cat >"$project/scripts/pi-en-coord-generate-requirements-coverage" <<'SH'
+#!/usr/bin/env bash
+printf 'project coverage override for %s\n' "$5" >&2
+exit 1
+SH
+  chmod +x "$project/scripts/pi-en-coord-generate-requirements-coverage"
+  run project-coverage-override
+  rm "$project/scripts/pi-en-coord-generate-requirements-coverage"
+  bad_fixture
+  run invalid-items-and-stale-coverage --warn-legacy-ids
+)
+
+# For parity verification against a pre-change checkout without keeping the
+# obsolete linter as a test dependency, pass --transcript /absolute/lint/path.
+if [ "${1:-}" = --transcript ]; then
+  transcript "$2"
+  exit
+fi
+transcript "$repo_root/scripts/pi-en-coord-lint" >"$tmp/actual"
+diff -u "$repo_root/tests/fixtures/coord-lint-parity.txt" "$tmp/actual"
+
+# Install with a host PATH containing the install/coordination tools, but no
+# Node. Invoke the installed copy from a project outside the source checkout.
+mkdir "$tmp/no-node"
+for tool in bash git env realpath sed grep awk find sort mkdir cp rm chmod ln dirname basename \
+  mktemp tar date cut tr head tail wc diff cat touch mv rmdir; do
+  ln -s "$(command -v "$tool")" "$tmp/no-node/$tool"
+done
+prefix="$tmp/install"
+PATH="$tmp/no-node" "$repo_root/scripts/pi-en-install-non-nix" --check-deps --prefix "$prefix" >/dev/null
+rm -rf "$coord" "$project"
+good_fixture
+cd "$project"
+code=0
+PATH="$tmp/no-node" "$prefix/bin/pi-en-coord-lint" --coord-dir "$coord" --project-root . >"$tmp/out" 2>"$tmp/err" || code=$?
+[ "$code" -eq 127 ]
+[ ! -s "$tmp/out" ]
+grep -Fxq 'pi-en-coord-lint: Node.js is required; install Node.js and ensure node is on PATH.' "$tmp/err"
+PATH="$tmp/no-node" "$prefix/bin/pi-en-coord-lint" --help >/dev/null
+PATH="$prefix/bin:$PATH" "$prefix/bin/pien" coord lint --coord-dir "$coord" --project-root . >"$tmp/out" 2>"$tmp/err"
+grep -Fxq 'pi-en-coord-lint: ok (6 item(s), 1 warning(s))' "$tmp/out"
+grep -Fxq 'pi-en-coord-lint: WARN: issues/open/old-issue.yml uses root issues/ during repo-scope migration' "$tmp/err"
+printf 'coordination lint parity and non-Nix installation passed\n'

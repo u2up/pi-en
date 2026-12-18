@@ -347,17 +347,14 @@ tracked files, and refuses target overwrites or duplicate issue ids. Root
 `issues/` paths are migration-compatible by default with warnings; set
 `PI_EN_COORD_LINT_ROOT_ISSUES=fail` to reject them.
 
-Coordination lint can optionally reuse item-local parse facts from an
-implementation-local content-addressed cache. Set
-`PI_EN_COORD_LINT_CACHE_DIR` to a writable directory outside coordination item
-YAML to enable it. Cache keys include the lint script hash (plus optional
-`PI_EN_COORD_LINT_VERSION_SALT`), the item path and content hash, repo manifest
-content hashes, and item-test content hashes. Unset the variable or set
-`PI_EN_COORD_LINT_CACHE=0` for a full uncached run. Missing, stale, corrupt, or
-incompatible entries are recomputed safely, and cached facts never bypass global
-checks such as duplicate IDs, duplicate active requirement keys, orphan tests,
-repo manifest consistency, selected-repo test scope, or design coverage.
-`PI_EN_COORD_LINT_CACHE_DEBUG=1` prints cache hit/miss/fallback diagnostics.
+Coordination lint always performs a full, uncached check. It requires Node.js
+(`node` on `PATH`), which the Nix package provides. Non-Nix installation does
+not require Node.js; install it on the host before running lint.
+
+`PI_EN_COORD_LINT_CACHE_DIR`, `PI_EN_COORD_LINT_CACHE_DEBUG`,
+`PI_EN_COORD_LINT_CACHE`, and `PI_EN_COORD_LINT_VERSION_SALT` are deprecated.
+Unset them to suppress the deprecation diagnostics. Lint neither reads nor
+removes existing cache files.
 
 ### Simple coordination workflow
 

@@ -1,0 +1,122 @@
+[inferred] exit=0
+stdout:
+pi-en-coord-lint: ok (6 item(s), 1 warning(s))
+stderr:
+pi-en-coord-lint: WARN: issues/open/old-issue.yml uses root issues/ during repo-scope migration
+[repo-alias] exit=0
+stdout:
+pi-en-coord-lint: ok (6 item(s), 4 warning(s))
+stderr:
+pi-en-coord: repo id 'old-alpha' is an alias; update .pi-en-coordination.yaml to 'alpha'
+pi-en-coord-lint: WARN: issues/open/old-issue.yml uses legacy item id old-issue
+pi-en-coord-lint: WARN: issues/open/old-issue.yml uses root issues/ during repo-scope migration
+pi-en-coord-lint: WARN: notes/stem-linked.yml uses legacy item id old-note-id
+pi-en-coord-lint: WARN: todos/old-todo.yml uses legacy item id legacy-todo
+[strict] exit=1
+stdout:
+stderr:
+pi-en-coord-lint: WARN: issues/open/old-issue.yml uses root issues/ during repo-scope migration
+pi-en-coord-lint: FAIL: issues/open/old-issue.yml is not done or closed (status: claimed)
+pi-en-coord-lint: FAIL: repos/beta/issues/open/FIX-ISS-20260101-000000-002.yml is not done or closed (status: open)
+pi-en-coord-lint: 2 failure(s), 1 warning(s), 6 item(s) checked
+[migration-fail] exit=1
+stdout:
+stderr:
+pi-en-coord-lint: FAIL: issues/open/old-issue.yml uses root issues/ during repo-scope migration
+pi-en-coord-lint: 1 failure(s), 0 warning(s), 6 item(s) checked
+[all-repos] exit=0
+stdout:
+pi-en-coord-lint: ok (6 item(s), 1 warning(s))
+stderr:
+pi-en-coord-lint: WARN: issues/open/old-issue.yml uses root issues/ during repo-scope migration
+[all-repos-with-sibling-test] exit=0
+stdout:
+pi-en-coord-lint: ok (6 item(s), 1 warning(s))
+stderr:
+pi-en-coord-lint: WARN: issues/open/old-issue.yml uses root issues/ during repo-scope migration
+[all-repos-selected] exit=1
+stdout:
+stderr:
+pi-en-coord-lint: WARN: issues/open/old-issue.yml uses root issues/ during repo-scope migration
+pi-en-coord-lint: FAIL: <fixture>/project/tests/items/issues/FIX-ISS-20260101-000000-002.sh matches repo-scoped item outside selected repo; use --repo-id for that implementation repo
+pi-en-coord-lint: 1 failure(s), 1 warning(s), 6 item(s) checked
+[explicit-sibling] exit=1
+stdout:
+stderr:
+pi-en-coord-lint: WARN: issues/open/old-issue.yml uses root issues/ during repo-scope migration
+pi-en-coord-lint: FAIL: <fixture>/project/tests/items/issues/FIX-ISS-20260101-000000-002.sh must be executable
+pi-en-coord-lint: 1 failure(s), 1 warning(s), 6 item(s) checked
+[no-selection] exit=0
+stdout:
+pi-en-coord-lint: ok (6 item(s), 1 warning(s))
+stderr:
+pi-en-coord-lint: WARN: issues/open/old-issue.yml uses root issues/ during repo-scope migration
+[project-coverage-override] exit=1
+stdout:
+stderr:
+pi-en-coord-lint: WARN: issues/open/old-issue.yml uses root issues/ during repo-scope migration
+pi-en-coord-lint: FAIL: requirements coverage: project coverage override for --check
+pi-en-coord-lint: 1 failure(s), 1 warning(s), 6 item(s) checked
+[invalid-items-and-stale-coverage] exit=1
+stdout:
+stderr:
+pi-en-coord-lint: FAIL: WORKSPACE.md uses a removed legacy coordination layout; use root item directories
+pi-en-coord-lint: FAIL: workspace uses a removed legacy coordination layout; use root item directories
+pi-en-coord-lint: FAIL: projects uses a removed legacy coordination layout; use root item directories
+pi-en-coord-lint: FAIL: repos/Bad has invalid repo id directory name
+pi-en-coord-lint: FAIL: repos/no-manifest is missing REPO.md
+pi-en-coord-lint: FAIL: repos/retired/REPO.md has invalid repo_id Wrong
+pi-en-coord-lint: FAIL: repos/retired/REPO.md repo_id Wrong does not match directory retired
+pi-en-coord-lint: FAIL: repos/retired/REPO.md has invalid status typo
+pi-en-coord-lint: WARN: issues/open/old-issue.yml uses legacy item id old-issue
+pi-en-coord-lint: WARN: issues/open/old-issue.yml uses root issues/ during repo-scope migration
+pi-en-coord-lint: FAIL: notes/new-shape.yaml related_behaviors entry has invalid BHV ID shape:<SP>
+pi-en-coord-lint: FAIL: notes/new-shape.yaml filename stem must equal new-format id FIX-FRQ-20260101-000000-001
+pi-en-coord-lint: FAIL: notes/new-shape.yaml id type code FRQ does not match type note (NOTE)
+pi-en-coord-lint: WARN: notes/stem-linked.yaml uses legacy item id old-note-distinct-id
+pi-en-coord-lint: FAIL: notes/stem-linked.yml duplicates item id old-note-id
+pi-en-coord-lint: WARN: notes/stem-linked.yml uses legacy item id old-note-id
+pi-en-coord-lint: FAIL: repos/alpha/issues/closed/FIX-ISS-20260101-000000-001.yaml is closed but reviewed is not true
+pi-en-coord-lint: FAIL: repos/alpha/issues/closed/FIX-ISS-20260101-000000-001.yaml is closed but verified is not true
+pi-en-coord-lint: FAIL: repos/alpha/issues/closed/FIX-ISS-20260101-000000-003.yaml status claimed does not match issues/closed
+pi-en-coord-lint: FAIL: repos/alpha/issues/closed/FIX-ISS-20260101-000000-003.yaml is testable but missing <fixture>/project/tests/items/issues/FIX-ISS-20260101-000000-003.sh
+pi-en-coord-lint: FAIL: repos/alpha/issues/closed/FIX-ISS-20260101-000000-004.yaml status claimed does not match issues/closed
+pi-en-coord-lint: FAIL: <fixture>/project/tests/items/issues/FIX-ISS-20260101-000000-004.sh must be executable
+pi-en-coord-lint: FAIL: repos/alpha/issues/closed/duplicate-id.yaml duplicates item id FIX-ISS-20260101-000000-001
+pi-en-coord-lint: FAIL: repos/alpha/issues/closed/duplicate-id.yaml filename stem must equal new-format id FIX-ISS-20260101-000000-001
+pi-en-coord-lint: FAIL: repos/alpha/issues/closed/duplicate-id.yaml is closed but reviewed is not true
+pi-en-coord-lint: FAIL: repos/alpha/issues/closed/duplicate-id.yaml is closed but verified is not true
+pi-en-coord-lint: FAIL: repos/no-manifest/issues/done/mismatch.yml uses legacy issue_type metadata; use category
+pi-en-coord-lint: FAIL: repos/no-manifest/issues/done/mismatch.yml related_behaviors must contain only list entries
+pi-en-coord-lint: WARN: repos/no-manifest/issues/done/mismatch.yml uses legacy item id legacy-mismatch
+pi-en-coord-lint: FAIL: repos/no-manifest/issues/done/mismatch.yml issue item is missing current history pointer
+pi-en-coord-lint: FAIL: repos/no-manifest/issues/done/mismatch.yml issue item is missing events history
+pi-en-coord-lint: FAIL: repos/no-manifest/issues/done/mismatch.yml issue item is missing messages history
+pi-en-coord-lint: FAIL: repos/no-manifest/issues/done/mismatch.yml is under unregistered repo id no-manifest
+pi-en-coord-lint: FAIL: repos/no-manifest/issues/done/mismatch.yml status open # literal scalar comment does not match issues/done
+pi-en-coord-lint: FAIL: repos/no-manifest/issues/done/mismatch.yml must declare testable: yes or testable: no
+pi-en-coord-lint: FAIL: repos/retired/issues/done/mismatch.yaml uses legacy issue_type metadata; use category
+pi-en-coord-lint: FAIL: repos/retired/issues/done/mismatch.yaml related_behaviors must contain only list entries
+pi-en-coord-lint: FAIL: repos/retired/issues/done/mismatch.yaml duplicates item id legacy-mismatch
+pi-en-coord-lint: WARN: repos/retired/issues/done/mismatch.yaml uses legacy item id legacy-mismatch
+pi-en-coord-lint: FAIL: repos/retired/issues/done/mismatch.yaml issue item is missing current history pointer
+pi-en-coord-lint: FAIL: repos/retired/issues/done/mismatch.yaml issue item is missing events history
+pi-en-coord-lint: FAIL: repos/retired/issues/done/mismatch.yaml issue item is missing messages history
+pi-en-coord-lint: FAIL: repos/retired/issues/done/mismatch.yaml repo manifest id Wrong does not match retired
+pi-en-coord-lint: FAIL: repos/retired/issues/done/mismatch.yaml is under non-active repo id retired (status: typo)
+pi-en-coord-lint: FAIL: repos/retired/issues/done/mismatch.yaml status open # literal scalar comment does not match issues/done
+pi-en-coord-lint: FAIL: repos/retired/issues/done/mismatch.yaml must declare testable: yes or testable: no
+pi-en-coord-lint: FAIL: requirements/FIX-FRQ-20260101-000000-001.yaml duplicates item id FIX-FRQ-20260101-000000-001
+pi-en-coord-lint: WARN: requirements/legacy-closed.yml uses legacy item id legacy-closed
+pi-en-coord-lint: WARN: requirements/legacy-open.yml uses legacy item id legacy-open
+pi-en-coord-lint: FAIL: requirements/legacy-open.yml duplicates active requirement_key FRQ-001
+pi-en-coord-lint: FAIL: requirements/legacy-open.yml requirement item is missing domain
+pi-en-coord-lint: FAIL: requirements/legacy-open.yml requirement item must not contain top-level current history
+pi-en-coord-lint: FAIL: requirements/legacy-open.yml requirement item must not contain top-level messages history
+pi-en-coord-lint: FAIL: requirements/legacy-open.yml is an imported requirement but has no source_refs entries
+pi-en-coord-lint: WARN: todos/old-todo.yml uses legacy item id legacy-todo
+pi-en-coord-lint: FAIL: todos/old-todo.yml todo item must not contain top-level events history
+pi-en-coord-lint: FAIL: <fixture>/project/tests/items/issues/open/FIX-ISS-20260101-000000-003.sh must live at <fixture>/project/tests/items/issues/FIX-ISS-20260101-000000-003.sh
+pi-en-coord-lint: FAIL: <fixture>/project/tests/items/issues/orphan.sh does not match any coordination item id
+pi-en-coord-lint: FAIL: requirements coverage: pi-en-coord-generate-requirements-coverage: <fixture>/project/designs/fixture.md:7: stale coordination item for FRQ-001: expected FIX-FRQ-20260101-000000-001, got FIX-FRQ-20260101-000000-999
+pi-en-coord-lint: 50 failure(s), 9 warning(s), 15 item(s) checked

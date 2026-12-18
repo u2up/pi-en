@@ -1,0 +1,439 @@
+'use strict';
+
+const fs = require('node:fs');
+const { spawnSync } = require('node:child_process');
+const { homedir } = require('node:os');
+
+// Bash resolves the checkout and repo selection, then runs the separate
+// coverage helper. Only counts go to stdout; diagnostics stream to stderr in
+// the same order as in the original linter.
+const [projectRoot, selectedRepo, allRepos, explicitRepo, strict, warnLegacy] = process.argv.slice(2);
+let failures = 0;
+let warnings = 0;
+function fail(message) {
+  console.error(`pi-en-coord-lint: FAIL: ${message}`);
+  failures++;
+}
+function warn(message) {
+  console.error(`pi-en-coord-lint: WARN: ${message}`);
+  warnings++;
+}
+
+const itemDirs = ['issues', 'requirements', 'todos', 'decisions', 'notes'];
+const generatedId = /^[A-Z0-9]+-([A-Z0-9]{1,4})-[0-9]{8}-[0-9]{6}-[0-9]{3}$/;
+const behaviorId = /^[A-Z0-9]+-BHV-[0-9]{8}-[0-9]{6}-[0-9]{3}$/;
+const yamlSuffix = /\.ya?ml$/;
+const asciiSpace = /[ \t\r\f\v]/;
+const trim = value => value.replace(/^[ \t\r\f\v]+|[ \t\r\f\v]+$/g, '');
+const validRepo = id => /^[a-z][a-z0-9._-]*[a-z0-9]$/.test(id) && !id.includes('..');
+const baseName = file => file.slice(file.lastIndexOf('/') + 1);
+
+function entries(dir) {
+  try {
+    return fs.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    // Like find with stderr suppressed: missing or unreadable directories do
+    // not contribute entries. Do not follow symlinks when walking the tree.
+    return [];
+  }
+}
+function* walkFiles(root, suffix) {
+  const dirs = [root];
+  while (dirs.length) {
+    const dir = dirs.pop();
+    for (const entry of entries(dir)) {
+      const file = `${dir}/${entry.name}`;
+      if (entry.isDirectory()) dirs.push(file);
+      if (entry.isFile() && suffix.test(entry.name)) yield file;
+    }
+  }
+}
+function isFile(file) {
+  try { return fs.statSync(file).isFile(); } catch { return false; }
+}
+function isDirectory(file) {
+  try { return fs.lstatSync(file).isDirectory(); } catch { return false; }
+}
+function inventory() {
+  const repos = isDirectory('repos')
+    ? entries('repos').filter(entry => entry.isDirectory()).map(entry => `repos/${entry.name}`)
+    : [];
+  const roots = [...itemDirs];
+  for (const repo of repos) {
+    for (const entry of entries(repo)) {
+      if (entry.isDirectory() && itemDirs.includes(entry.name)) roots.push(`${repo}/${entry.name}`);
+    }
+  }
+  const items = [];
+  for (const root of roots) {
+    if (isDirectory(root)) {
+      for (const file of walkFiles(root, yamlSuffix)) items.push(file);
+    }
+  }
+  const testDir = `${projectRoot}/tests/items`;
+  const tests = isDirectory(testDir) ? [...walkFiles(testDir, /\.sh$/)] : [];
+  return { repos, items, tests };
+}
+function orderFiles(groups) {
+  const locale = process.env.LC_ALL || process.env.LC_COLLATE || process.env.LANG || 'C';
+  if (locale === 'C' || locale === 'POSIX') {
+    for (const group of groups) group.sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)));
+    return;
+  }
+  // Preserve the host sort's collation outside the C locale. Use one batch
+  // for all disjoint inventories, not a subprocess per directory or file.
+  const owners = new Map(groups.flatMap(group => group.map(file => [file, group])));
+  if (!owners.size) return;
+  const input = Buffer.from([...owners.keys()].join('\0') + '\0');
+  const sorted = spawnSync('sort', ['-z'], { input, maxBuffer: input.length + 65536 });
+  if (sorted.status !== 0) throw sorted.error ?? new Error(`sort failed: ${sorted.stderr}`);
+  for (const group of groups) group.length = 0;
+  for (const file of sorted.stdout.toString().slice(0, -1).split('\0')) owners.get(file).push(file);
+}
+
+function readLines(file) {
+  try {
+    return fs.readFileSync(file, 'utf8').split('\n');
+  } catch (error) {
+    fail(`${file} could not be read (${error.code})`);
+    return [];
+  }
+}
+// The unquoted ~ case pattern in coord_yaml_unquote expands to HOME, so a
+// bare ~ is historically a literal scalar, not a null marker.
+const nullScalars = new Set(['', 'null', 'Null', 'NULL', homedir()]);
+function unquote(value = '') {
+  value = trim(value);
+  if (nullScalars.has(value)) return '';
+  if (value.length >= 2 && value.startsWith("'") && value.endsWith("'")) {
+    return value.slice(1, -1).replace(/''/g, "'");
+  }
+  if (value.length >= 2 && value.startsWith('"') && value.endsWith('"')) return value.slice(1, -1);
+  return value;
+}
+function topLevelFields(lines) {
+  const fields = new Map();
+  lines.forEach((line, i) => {
+    const match = /^([^:]+):(.*)$/s.exec(line);
+    if (match && !asciiSpace.test(match[1][0]) && !fields.has(match[1])) {
+      fields.set(match[1], { value: match[2].replace(/^[ \t\r\f\v]+/, ''), line: i });
+    }
+  });
+  return fields;
+}
+function scalarFields(lines, frontmatterOnly = false) {
+  // Match coord_item_value/coord_frontmatter_value, not general YAML: plain
+  // top-level keys, or the initial --- block, first occurrence wins. Keep
+  // literal inline comments and double-quoted escapes in scalar values.
+  if (lines[0] !== '---') return topLevelFields(frontmatterOnly ? [] : lines);
+  const end = lines.indexOf('---', 1);
+  return topLevelFields(lines.slice(1, end === -1 ? undefined : end));
+}
+
+const types = new Map([
+  ['issue', 'issues ISS'],
+  ['functional-requirement', 'requirements FRQ functional'],
+  ['quality-requirement', 'requirements QRQ quality'],
+  ['constraint-requirement', 'requirements CRQ constraint'],
+  ['requirement', 'requirements REQ'],
+  ['todo', 'todos TODO'],
+  ['decision', 'decisions DEC'],
+  ['note', 'notes NOTE'],
+].map(([type, info]) => {
+  const [dir, code, requirementClass] = info.split(' ');
+  return [type, { dir, code, requirementClass }];
+}));
+const aliases = new Map([
+  ['issue', 'issues'],
+  ['functional-requirement', 'functional functionals frq frqs'],
+  ['quality-requirement', 'quality qualities qrq qrqs'],
+  ['constraint-requirement', 'constraint constraints crq crqs'],
+  ['requirement', 'requirements req reqs'],
+  ['todo', 'todos'],
+  ['decision', 'decisions dec'],
+  ['note', 'notes'],
+].flatMap(([canonical, names]) => {
+  const req = types.get(canonical).requirementClass;
+  if (req) names += ` ${req}-req ${req}-reqs ${req}_req ${req}_reqs ${canonical}s ${req}_requirement ${req}_requirements`;
+  return names.split(' ').map(name => [name, canonical]);
+}));
+const sanitize = value => value.replace(/[^a-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '').replace(/-+/g, '-');
+function canonicalType(type) {
+  type = type.toLowerCase();
+  return aliases.get(type) ?? (sanitize(type) || 'item');
+}
+const codeAliases = new Map([
+  ['issues', 'issue'], ['functional-requirements', 'functional-requirement'],
+  ['quality-requirements', 'quality-requirement'], ['constraint-requirements', 'constraint-requirement'],
+  ['requirements', 'requirement'], ['req', 'requirement'], ['reqs', 'requirement'],
+  ['todos', 'todo'], ['decisions', 'decision'], ['dec', 'decision'], ['notes', 'note'],
+]);
+function typeInfo(type) {
+  // The old test-path helper canonicalized twice before deriving the dir.
+  const dirType = canonicalType(type);
+  return {
+    code: types.get(codeAliases.get(type) ?? type)?.code ?? (type.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 4) || 'ITEM'),
+    dir: types.get(dirType)?.dir ?? (dirType.endsWith('s') ? dirType : `${dirType}s`),
+  };
+}
+function bool(value) {
+  value = value.toLowerCase();
+  if (['yes', 'true', '1'].includes(value)) return 'yes';
+  if (['no', 'false', '0'].includes(value)) return 'no';
+  return '';
+}
+const inactive = status => status === 'closed' || status === 'superseded';
+function hasBody(lines) {
+  let body = false;
+  for (const line of lines) {
+    if (/^body:[ \t\r\f\v]*\|-/.test(line)) body = true;
+    else if (line && !asciiSpace.test(line[0])) body = false;
+    else if (body && trim(line)) return true;
+  }
+  return false;
+}
+function hasSourceRefs(lines) {
+  let refs = false;
+  for (const line of lines) {
+    if (/^source_refs:[ \t\r\f\v]*$/.test(line)) refs = true;
+    else if (/^[^ \t\r\f\v-]/.test(line)) refs = false;
+    else if (refs && /^[ \t\r\f\v]*-[ \t\r\f\v]*[^ \t\r\f\v]/.test(line)) return true;
+  }
+  return false;
+}
+function relatedBehaviorProblems(lines, field) {
+  if (!field) return [];
+  const invalid = reference => `related_behaviors entry has invalid BHV ID shape: ${reference}`;
+  const stripComment = line => line.replace(/^#.*|[ \t\r\f\v]+#.*/s, '');
+  let value = field.value;
+  if (value.startsWith('[') && !value.includes(']')) {
+    const close = lines.findIndex((line, i) => i > field.line && line.includes(']'));
+    value = close === -1 ? '' : [value, ...lines.slice(field.line + 1, close + 1)].join('\n');
+  }
+  value = value.split('\n').map(stripComment).join('\n').replace(/\n+$/, '');
+  let entries;
+  if (value && value !== '[]') {
+    if (!value.startsWith('[') || !value.endsWith(']')) return ['related_behaviors must be a YAML list'];
+    value = value.slice(1, -1).split('\n').filter(line => trim(line)).join(' ');
+    if (!trim(value)) return [];
+    if (/,[ \t\r\f\v]*(,|$)/.test(value)) return [invalid('')];
+    entries = value.split(',');
+  } else {
+    entries = [];
+    let inList = false;
+    for (const line of lines) {
+      if (/^related_behaviors:[ \t\r\f\v]*(#.*)?$/s.test(line)) {
+        inList = true;
+        continue;
+      }
+      if (/^[^ \t\r\f\v#]/.test(line)) inList = false;
+      if (!inList) continue;
+      const entry = /^[ \t\r\f\v]*-[ \t\r\f\v]*(.*)$/s.exec(line);
+      if (entry) entries.push(entry[1].replace(/[ \t\r\f\v]+#.*/s, ''));
+      else if (trim(line) && !trim(line).startsWith('#')) return ['related_behaviors must contain only list entries'];
+    }
+    if (!entries.length) entries.push('');
+  }
+  const problems = [];
+  for (let ref of entries) {
+    ref = trim(ref);
+    if (ref.length >= 2 && ((ref.startsWith('"') && ref.endsWith('"')) ||
+      (ref.startsWith("'") && ref.endsWith("'")))) ref = ref.slice(1, -1);
+    if (!behaviorId.test(ref)) problems.push(invalid(ref));
+  }
+  return problems;
+}
+
+function readItem(file) {
+  const lines = readLines(file);
+  const fields = topLevelFields(lines);
+  const scalars = lines[0] === '---' ? scalarFields(lines) : fields;
+  const get = name => unquote(scalars.get(name)?.value);
+  const type = get('type');
+  const canonical = canonicalType(type);
+  const requirement = types.get(canonical)?.requirementClass;
+  const issue = canonical === 'issue' || canonical === 'issues';
+  return {
+    file, type, canonical, requirement, issue, ...typeInfo(canonical),
+    id: get('id'), status: get('status'), reviewed: get('reviewed'), verified: get('verified'),
+    testable: bool(get('testable')), note: get('testability_note'),
+    key: get('requirement_key'), requirementClass: get('requirement_class'),
+    kind: get('requirement_kind'), domain: get('domain'),
+    stem: baseName(file).replace(/\.yaml$/, '').replace(/\.yml$/, ''),
+    repo: /^repos\/([^/]+)\//.exec(file)?.[1],
+    fields, hasBody: hasBody(lines),
+    noImportRefs: requirement && lines.some(line => /Imported[ \t\r\f\v]+(from|requirement)|REQUIREMENTS\.md|USE_CASES\.md|source_refs:/i.test(line)) && !hasSourceRefs(lines),
+    behaviorProblems: relatedBehaviorProblems(lines, fields.get('related_behaviors')),
+  };
+}
+function indexItems(files) {
+  const byId = new Map();
+  const byStem = new Map();
+  const byKey = new Map();
+  const items = files.map(file => {
+    const item = readItem(file);
+    const { id, stem, key } = item;
+    if (id) {
+      if (byId.has(id)) item.duplicateIdentity = id;
+      else byId.set(id, item);
+    }
+    // Preserve the original ID-first lookup (including the stem fallback
+    // when the later record already duplicates an ID).
+    if (byStem.has(stem) && !item.duplicateIdentity) item.duplicateIdentity = id || stem;
+    else byStem.set(stem, item);
+    if (item.requirement && !inactive(item.status) && trim(key) && !generatedId.test(key)) {
+      if (byKey.has(key)) item.duplicateKey = true;
+      else byKey.set(key, item);
+    }
+    return item;
+  });
+  return { items, byId, byStem };
+}
+
+const manifests = new Map();
+function manifest(repo) {
+  if (!manifests.has(repo)) {
+    const file = `repos/${repo}/REPO.md`;
+    let facts = null;
+    if (isFile(file)) {
+      const fields = scalarFields(readLines(file), true);
+      facts = {
+        id: unquote(fields.get('repo_id')?.value),
+        status: unquote(fields.get('status')?.value) || 'active',
+      };
+    }
+    manifests.set(repo, facts);
+  }
+  return manifests.get(repo);
+}
+function validateManifest(dir) {
+  const repo = baseName(dir);
+  const file = `${dir}/REPO.md`;
+  if (!validRepo(repo)) return fail(`${dir} has invalid repo id directory name`);
+  const facts = manifest(repo);
+  if (!facts) return fail(`${dir} is missing REPO.md`);
+  const { id, status } = facts;
+  if (!id) fail(`${file} is missing repo_id`);
+  else {
+    if (!validRepo(id)) fail(`${file} has invalid repo_id ${id}`);
+    if (id !== repo) fail(`${file} repo_id ${id} does not match directory ${repo}`);
+  }
+  if (!['active', 'inactive', 'retired'].includes(status)) fail(`${file} has invalid status ${status}`);
+}
+
+const testProbes = new Map();
+function expectedTest(item, id) {
+  return `${projectRoot}/tests/items/${item.dir}/${id}.sh`;
+}
+function probeTest(file) {
+  if (!testProbes.has(file)) {
+    let result = 'missing';
+    if (isFile(file)) {
+      result = 'not-executable';
+      try {
+        fs.accessSync(file, fs.constants.X_OK);
+        result = 'executable';
+      } catch { /* Treat inaccessible tests like Bash -x. */ }
+    }
+    testProbes.set(file, result);
+  }
+  return testProbes.get(file);
+}
+function validateIssue(item) {
+  const { file, fields, status, repo } = item;
+  if (!fields.has('current')) fail(`${file} issue item is missing current history pointer`);
+  if (!fields.has('events')) fail(`${file} issue item is missing events history`);
+  if (!fields.has('messages')) fail(`${file} issue item is missing messages history`);
+  if (repo) {
+    if (!validRepo(repo)) fail(`${file} is under invalid repo id ${repo}`);
+    else {
+      const facts = manifest(repo);
+      if (!facts) fail(`${file} is under unregistered repo id ${repo}`);
+      else {
+        if (facts.id !== repo) fail(`${file} repo manifest id ${facts.id} does not match ${repo}`);
+        if (facts.status !== 'active') fail(`${file} is under non-active repo id ${repo} (status: ${facts.status})`);
+      }
+    }
+  } else if (file.startsWith('issues/')) {
+    (process.env.PI_EN_COORD_LINT_ROOT_ISSUES === 'fail' ? fail : warn)(`${file} uses root issues/ during repo-scope migration`);
+  }
+  const dirStatus = ['open', 'blocked', 'done', 'closed'].find(dir =>
+    file.startsWith(`issues/${dir}/`) || (file.startsWith('repos/') && file.includes(`/issues/${dir}/`, 6)));
+  if (!dirStatus) fail(`${file} issue item is not under a valid issues status directory`);
+  else if (status !== dirStatus && !(dirStatus === 'open' && status === 'claimed')) {
+    fail(`${file} status ${status} does not match issues/${dirStatus}`);
+  }
+  if (strict === '1' && status !== 'done' && status !== 'closed') fail(`${file} is not done or closed (status: ${status})`);
+  if (status === 'closed') {
+    if (bool(item.reviewed) !== 'yes') fail(`${file} is closed but reviewed is not true`);
+    if (bool(item.verified) !== 'yes') fail(`${file} is closed but verified is not true`);
+  }
+}
+function validateItem(item) {
+  const { file, id, type, canonical, status, fields, requirement } = item;
+  if (!id) fail(`${file} is missing id`);
+  if (!type) fail(`${file} is missing type`);
+  if (!status) fail(`${file} is missing status`);
+  if (fields.has('issue_type')) fail(`${file} uses legacy issue_type metadata; use category`);
+  for (const problem of item.behaviorProblems) fail(`${file} ${problem}`);
+  if (item.duplicateIdentity) fail(`${file} duplicates item id ${item.duplicateIdentity}`);
+
+  const format = generatedId.exec(id);
+  if (format) {
+    if (item.stem !== id) fail(`${file} filename stem must equal new-format id ${id}`);
+    if (format[1] !== item.code) fail(`${file} id type code ${format[1]} does not match type ${type} (${item.code})`);
+  } else if (warnLegacy === '1') warn(`${file} uses legacy item id ${id}`);
+
+  if (requirement) {
+    if (!file.startsWith('requirements/')) fail(`${file} requirement item must live under the root requirements directory`);
+    if (!trim(item.key)) fail(`${file} requirement item is missing requirement_key`);
+    else if (generatedId.test(item.key)) fail(`${file} requirement_key ${item.key} looks like a generated coordination item id; use a stable public requirement key`);
+    else if (item.duplicateKey) fail(`${file} duplicates active requirement_key ${item.key}`);
+    if (!trim(item.kind)) fail(`${file} requirement item is missing requirement_kind`);
+    if (!trim(item.domain)) fail(`${file} requirement item is missing domain`);
+    if (item.requirementClass !== requirement) fail(`${file} requirement_class ${item.requirementClass} does not match type ${type}`);
+  } else if (canonical === 'requirement') {
+    fail(`${file} uses removed generic requirement type; use functional-requirement, quality-requirement, or constraint-requirement`);
+  } else if (canonical === 'todo' && !file.startsWith('todos/')) {
+    fail(`${file} todo item must live under the root todos directory`);
+  }
+  if (requirement || canonical === 'todo') {
+    const kind = requirement ? 'requirement' : 'todo';
+    if (!item.hasBody) fail(`${file} ${kind} item is missing non-empty top-level body`);
+    for (const history of ['current', 'events', 'messages']) {
+      if (fields.has(history)) fail(`${file} ${kind} item must not contain top-level ${history} history`);
+    }
+  }
+  if (item.issue) validateIssue(item);
+  if (!item.testable) fail(`${file} must declare testable: yes or testable: no`);
+  else if (item.testable === 'yes') {
+    if (!item.issue || !item.repo || item.repo === selectedRepo) {
+      const test = expectedTest(item, id);
+      const result = probeTest(test);
+      if (result === 'missing') fail(`${file} is testable but missing ${test}`);
+      else if (result === 'not-executable') fail(`${test} must be executable`);
+    }
+  } else if (!trim(item.note)) fail(`${file} has testable: no but no testability_note`);
+  if (item.noImportRefs) fail(`${file} is an imported requirement but has no source_refs entries`);
+}
+function validateTest(file, byId, byStem) {
+  const id = baseName(file).slice(0, -3);
+  const item = byId.get(id) ?? byStem.get(id);
+  if (!item) return fail(`${file} does not match any coordination item id`);
+  if (item.issue && item.repo && (selectedRepo ? item.repo !== selectedRepo : !(allRepos === '1' && explicitRepo === '0'))) {
+    return fail(`${file} matches repo-scoped item outside selected repo; use --repo-id for that implementation repo`);
+  }
+  const expected = expectedTest(item, id);
+  if (file !== expected) fail(`${file} must live at ${expected}`);
+}
+
+const { repos, items: files, tests } = inventory();
+orderFiles([repos, files, tests]);
+for (const removed of ['WORKSPACE.md', 'workspace', 'projects']) {
+  if (fs.existsSync(removed)) fail(`${removed} uses a removed legacy coordination layout; use root item directories`);
+}
+for (const repo of repos) validateManifest(repo);
+const { items, byId, byStem } = indexItems(files);
+for (const item of items) validateItem(item);
+for (const test of tests) validateTest(test, byId, byStem);
+console.log(`${failures} ${warnings} ${items.length}`);
