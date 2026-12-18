@@ -18,15 +18,11 @@ test_grep 'pien coord rules upgrade --preview' \
 test_grep '--require-done-or-closed' \
   pi-skill-templates/agent-coordination/SYNC_PROTOCOL.md
 
-# The serial orchestrator must not call coordination lint itself. The cycles
-# below record process-level invocations only; they distinguish automatic
-# calls from an agent's adherence to the prose, which is out of scope.
-if grep -Eq 'coord-lint|coord lint' scripts/pi-en-serial-roles; then
-  test_fail 'pi-en-serial-roles must not invoke coordination lint'
-fi
-
+# Count automatic process-level calls; the fake worker does not test whether
+# a real agent follows the prose.
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
+tmp="$(cd "$tmp" && pwd -P)"
 
 export HOME="$tmp/home"
 mkdir -p "$HOME"
@@ -134,19 +130,22 @@ git -C "$coord" add .
 git -C "$coord" commit -q -m "Seed coordination"
 git -C "$coord" push -q -u origin main
 
+# The runner prefers sibling helpers over PATH. Keep that layout in a copy
+# and instrument lint in both locations, leaving the real pien dispatcher.
+serial_scripts="$tmp/scripts"
+cp -R "$repo_root/scripts" "$serial_scripts"
 countbin="$tmp/countbin"
 lint_log="$tmp/lint-invocations"
 worker_log="$tmp/worker-invocations"
 mkdir -p "$countbin"
-cat >"$countbin/count-wrapper" <<'COUNTER'
+cat >"$countbin/pi-en-coord-lint" <<'COUNTER'
 #!/usr/bin/env bash
 set -euo pipefail
-printf '%s %s\n' "$(basename "$0")" "$*" >>"${PI_EN_TEST_LINT_LOG:?}"
-exit 0
+printf '%s\n' "$0" >>"${PI_EN_TEST_LINT_LOG:?}"
 COUNTER
-chmod +x "$countbin/count-wrapper"
-ln -s count-wrapper "$countbin/pi-en-coord-lint"
-ln -s count-wrapper "$countbin/pien"
+chmod +x "$countbin/pi-en-coord-lint"
+rm "$serial_scripts/pi-en-coord-lint"
+cp "$countbin/pi-en-coord-lint" "$serial_scripts/pi-en-coord-lint"
 
 worker="$tmp/fake-pi-en"
 cat >"$worker" <<'WORKER'
@@ -164,9 +163,9 @@ run_serial_cycle() {
   local issue_id="$1" name="$2"
   (
     cd "$project"
-    PATH="$countbin:$repo_root/scripts:$PATH" \
-    PI_EN_COORD_LIB="$repo_root/scripts/pi-en-coord-lib.sh" \
-    "$repo_root/scripts/pi-en-serial-roles" \
+    PATH="$countbin:$serial_scripts:$PATH" \
+    PI_EN_COORD_LIB="$serial_scripts/pi-en-coord-lib.sh" \
+    "$serial_scripts/pi-en-serial-roles" \
       --project-root "$project" \
       --coord-dir "$coord" \
       --agent-id lint-gate-worker \
@@ -180,13 +179,6 @@ run_serial_cycle() {
       >"$tmp/$name.out" 2>"$tmp/$name.err"
   )
 }
-
-# Prove the probe records agent-initiated calls before checking the automatic
-# count; a real worker following the prose is not simulated here.
-: >"$lint_log"
-PATH="$countbin:$PATH" pien coord lint --project-root . >/dev/null
-probe_calls="$(wc -l <"$lint_log" | tr -d ' ')"
-test_eq 1 "$probe_calls" 'lint probe should record an explicit call'
 
 # A read-only reviewer cycle changes nothing and must not run full lint.
 : >"$lint_log"
@@ -209,6 +201,27 @@ test_eq claimed "$dev_status" 'developer serial cycle should claim the item'
 test_file_exists "$worker_log"
 worker_runs="$(wc -l <"$worker_log" | tr -d ' ')"
 test_eq 2 "$worker_runs" 'both serial cycles should launch the fake worker'
+
+# Positive control: let the real runner select its sibling pull helper. Have
+# that helper simulate automatic lint calls through both resolution paths.
+mv "$serial_scripts/pi-en-coord-pull" "$serial_scripts/pi-en-coord-pull.real"
+cat >"$serial_scripts/pi-en-coord-pull" <<'PROBE_PULL'
+#!/usr/bin/env bash
+set -euo pipefail
+helper_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+"$helper_dir/pi-en-coord-lint" "$@"
+pi-en-coord-lint "$@"
+pien coord lint "$@"
+exec "$helper_dir/pi-en-coord-pull.real" "$@"
+PROBE_PULL
+chmod +x "$serial_scripts/pi-en-coord-pull"
+: >"$lint_log"
+run_serial_cycle PIEN-ISS-20261218-190001-001 probe-cycle
+test_grep 'launching reviewer job' "$tmp/probe-cycle.err"
+sibling_lint="$serial_scripts/pi-en-coord-lint"
+expected_calls="$(printf '%s\n' "$sibling_lint" "$countbin/pi-en-coord-lint" "$sibling_lint")"
+test_eq "$expected_calls" "$(<"$lint_log")" \
+  'lint probe should record direct sibling, PATH, and pien dispatch calls'
 
 printf 'PIEN-ISS-20261218-184003-001 passed (routine lint calls: reviewer=%s developer=%s)\n' \
   "$reviewer_calls" "$developer_calls"

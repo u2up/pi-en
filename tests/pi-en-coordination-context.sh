@@ -118,7 +118,13 @@ for surface in "$context_file" "$sync_protocol" "$bundled_skill"; do
 done
 
 assert_contains 'pien coord lint --project-root . --repo-id pi-en' "$sync_protocol"
+assert_contains 'Lint does not execute tests' "$sync_protocol"
+assert_contains 'Without `--all-repos`, lint can infer the repo' "$sync_protocol"
+assert_contains 'only for the repo explicitly selected' "$sync_protocol"
 assert_contains 'pien coord rules upgrade --preview' "$sync_protocol"
+assert_contains 'replaces all four installed rule files' "$sync_protocol"
+assert_contains 'including committed customizations' "$sync_protocol"
+assert_contains 'merge the relevant policy changes selectively' "$sync_protocol"
 assert_contains 'do not yet validate local candidates' "$sync_protocol"
 assert_contains 'docs/SYNC_PROTOCOL.md' "$bundled_skill"
 

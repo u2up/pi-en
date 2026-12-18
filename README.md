@@ -160,12 +160,13 @@ synchronization remain subject to Codex's permissions; a writable workspace
 alone does not guarantee permission to update protected Git metadata.
 Launching an agent never automatically claims an issue or updates shared state.
 
-Existing coordination rules are updated explicitly:
+To update installed coordination rules, first review the read-only preview:
 
 ```bash
 pien coord rules upgrade --preview
-pien coord rules upgrade --push
 ```
+
+See [Updating installed rules](#updating-installed-rules) before applying it.
 
 The non-Nix installer installs the shared command set without requiring an
 agent runtime. `--check-deps` checks installation and core coordination tools;
@@ -2104,13 +2105,20 @@ coordination-repository `git commit`; normal project repository commits keep the
 user's imported Git identity unless the user explicitly opts in to another
 identity.
 
-Existing coordination repositories are not silently overwritten. Rule upgrades
-are explicit and diffable:
+#### Updating installed rules
+
+Start by reviewing the read-only preview:
 
 ```bash
 pien coord rules upgrade --preview
-pien coord rules upgrade
 ```
+
+Apply only if you intend to replace all four installed rule files, including
+committed customizations. For customized domains, merge relevant changes
+selectively instead. See the [coordination sync protocol][coord-rule-upgrade]
+for details.
+
+[coord-rule-upgrade]: pi-skill-templates/agent-coordination/SYNC_PROTOCOL.md#updating-installed-rules
 
 The helpers do not make `pi-en` create, claim, mark done, review, verify,
 close, commit, or push coordination state automatically. Coordination working

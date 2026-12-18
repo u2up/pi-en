@@ -93,12 +93,14 @@ pien coord lint --project-root . --repo-id pi-en
 
 Use the equivalent repo id and checkout for another implementation repo.
 Match the coordination and implementation revisions being integrated, and use
-the owning checkout so repo-scoped item tests are checked in the correct tree.
+the owning checkout to check item-test linkage and executable bits in the
+correct tree. Lint does not execute tests; run them separately for verification.
 Where no CI job exists, this maintainer handoff is the documented gate.
 
-`--all-repos` keeps structural validation across registered repos, but it is
-not evidence that every implementation checkout's item tests pass. Only a
-selected `--repo-id` checks that checkout's test evidence.
+Without `--all-repos`, lint can infer the repo from the implementation
+checkout. `--all-repos` validates registered repos structurally; in that mode,
+lint requires repo-scoped issue scripts only for the repo explicitly selected
+with `--repo-id`. It does not check script linkage in other checkouts.
 
 ### Explicit full checks
 
@@ -123,16 +125,21 @@ keep full lint as the authoritative validation path for item metadata.
 ### Updating installed rules
 
 Installed rule files are defaults copied by `pi-en-coord-init`; the rules
-committed in the coordination repository remain authoritative. Update
-installed templates explicitly and never overwrite project rules silently:
+committed in the coordination repository remain authoritative. Start with a
+read-only preview and review the diff:
 
 ```bash
 pien coord rules upgrade --preview
-pien coord rules upgrade
 ```
 
-Preview is read-only. Apply requires a clean worktree and commits any template
-changes in the coordination repository. No CI vendor dependency is involved.
+Applying the upgrade replaces all four installed rule files (`AGENTS.md`,
+`docs/SYNC_PROTOCOL.md`, `docs/ITEM_FORMAT.md`, and
+`.pi/skills/agent-coordination/SKILL.md`), including committed customizations.
+In customized domains, merge the relevant policy changes selectively and
+commit them instead of applying the upgrade. If you intend to adopt all four
+bundled defaults, run `pien coord rules upgrade`. Apply requires a clean
+worktree and commits the changes in the coordination repository. No CI vendor
+dependency is involved.
 
 ## Conflict handling
 
