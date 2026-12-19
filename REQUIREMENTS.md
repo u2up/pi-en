@@ -313,6 +313,27 @@ preferring the project role file. Unknown or invalid roles must fail
 before launch. Starting Codex must not itself mutate or synchronize
 coordination state. Guidance does not grant filesystem or Git access.
 
+#### UC-027 — Coordinate from Claude Code without the Pi runtime
+
+- Type: Functional requirement
+- Requirement kind: workflow
+- Related requirements: CMD-029, CRQ-003, CRQ-017, INSTALL-001
+
+Claude Code, Pi, and human users must be able to use the same `pien coord`
+helpers with the existing `.pi-en-coordination.yaml` attachment and
+project-local `.pi-en/coordination` checkout. Agent selection must not
+change repo scoping, ownership, lifecycle, Git synchronization, or the
+`PI_EN_COORD_AGENT_ID` and `PI_EN_COORD_ROLE` metadata contracts.
+
+When coordination is attached, the Claude Code adapter must direct the
+worker to the applicable coordination rules and skill. Project-owned
+guidance takes precedence over bundled guidance. If `PI_EN_COORD_ROLE` is
+set, the adapter must direct Claude Code to the selected role's Markdown
+guidance, preferring the project role file. Unknown or invalid roles must
+fail before launch. Starting Claude Code must not itself mutate or
+synchronize coordination state. Guidance does not grant filesystem or Git
+access.
+
 ### 3.2 Flake and package requirements
 
 #### FLAKE-001 Inputs
@@ -1485,20 +1506,22 @@ non-Nix installs.
 
 #### CMD-029 — Select an agent and reject unavailable commands
 
-`pien` must accept a leading `--agent pi|codex` (also `--agent=...`),
-including immediately after `run`. Explicit selection takes precedence
-over `PIEN_AGENT`; Pi is the default. A wrapper `--` ends wrapper parsing
-so native arguments can be forwarded. Selecting an agent must not change
-the behavior of standalone `pien coord` or `pien behavior` commands.
+`pien` must accept a leading `--agent pi|codex|claude` (also
+`--agent=...`), including immediately after `run`. Explicit selection
+takes precedence over `PIEN_AGENT`; Pi is the default. A wrapper `--`
+ends wrapper parsing so native arguments can be forwarded. Selecting an
+agent must not change the behavior of standalone `pien coord` or
+`pien behavior` commands.
 
-Codex selection supports direct launch, not Pi runtime selection
-(`--runtime`, `--flake`, `--devshell`), `shell`, `sandbox`, `raw` or
-`--raw`, or serial roles. Requests for an unavailable capability must
-name the capability and selected agent in an error and exit 2 before
+Codex and Claude Code selections support direct launch, not Pi runtime
+selection (`--runtime`, `--flake`, `--devshell`), `shell`, `sandbox`,
+`raw` or `--raw`, or serial roles. Requests for an unavailable capability
+must name the capability and selected agent in an error and exit 2 before
 launching a worker or changing coordination state. Invalid agent
-selections also exit 2, and a missing Codex executable exits 127.
-Never fall back to another agent. Help and diagnostics must disclose the
-Codex capability limits. Existing in-Pi launch restrictions still apply.
+selections also exit 2, and a missing Codex or Claude Code executable
+exits 127. Never fall back to another agent. Help and diagnostics must
+disclose the host-native capability limits. Existing in-Pi launch
+restrictions still apply.
 
 #### BHV-006 — Logical behavior grouping and catalog discovery
 
@@ -2591,6 +2614,27 @@ Codex guidance must be invocation-local and must not persist settings
 or configure permissions. Disclose that the `developer_instructions`
 override replaces the configured value for that invocation and can be
 superseded by a later native override.
+
+#### CRQ-017 — Delegate Claude Code execution controls to Claude Code
+
+- Type: Constraint requirement
+- Requirement kind: security boundary
+- Related requirements: CMD-029, CRQ-006, CRQ-014
+
+For coordination enablement, `pien` must launch the installed Claude Code
+CLI directly from the detected implementation Git root, or the current
+directory outside Git. Use Claude Code's native authentication and
+permissions, not the Pi Bubblewrap launcher or Pi runtime. Document that
+Claude Code does not inherit Pi-en's sandbox, isolated HOME, filtered
+environment, or host-secret isolation guarantees. Do not claim equivalent
+security. Existing Pi defaults and guarantees remain unchanged.
+
+Claude Code guidance must be invocation-local and must not persist settings
+or configure permissions. Disclose that the per-invocation system-prompt
+addition applies only to that invocation and that a later native flag may
+supersede or combine with it. No specific authentication method is
+required: the adapter delegates to the installed CLI and does not require a
+Claude subscription or any pi-en-provided credentials.
 
 #### CRQ-001 — One coordination domain is one bare Git repository
 

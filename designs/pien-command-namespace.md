@@ -47,6 +47,29 @@ mutation. Invalid agent selection also returns 2. A missing Codex executable
 returns 127. There is no fallback to Pi. The existing in-Pi guard still blocks
 nested launches.
 
+## Claude Code coordination enablement
+
+Use a leading `--agent claude` or `PIEN_AGENT=claude` to select Claude
+Code; an explicit flag wins. `pien run --agent claude` also works, and a
+wrapper `--` ends wrapper parsing. Selection does not affect `pien coord`
+or standalone `pien behavior`. This adds no Claude Code integration with
+BHVs, Bubblewrap, the reproducible Nix runtime, or serial role automation.
+
+The `pi-en-claude` adapter mirrors `pi-en-codex`: it executes the installed
+Claude Code CLI from the implementation Git root (or current directory
+outside Git), using native authentication and permissions, with no Pi-en
+sandbox, credential import, environment filtering, or claim of equivalent
+isolation. Coordination and Markdown role guidance are supplied as an
+invocation-local system-prompt addition. It neither persists configuration
+nor enforces permissions, and it does not require a Claude subscription or
+any pi-en-provided credentials.
+
+Pi-only runtime selection, raw, shell, sandbox, and serial roles fail for
+Claude Code with status 2 and a capability diagnostic before launch or
+coordination mutation. Invalid agent selection also returns 2. A missing
+Claude Code executable returns 127. There is no fallback to Pi. The
+existing in-Pi guard still blocks nested launches.
+
 ## Low-level hard-rename policy
 
 Rename lower-level command entrypoints as follows:
@@ -275,3 +298,4 @@ installed-prefix updater options used outside Nix shells.
 | CMD-029 | PIEN-FRQ-20261125-192003-001 |
 | CRQ-015 | PIEN-CRQ-20260711-092100-001 |
 | CRQ-016 | PIEN-CRQ-20261125-192006-001 |
+| CRQ-017 | PIEN-CRQ-20261219-105738-001 |

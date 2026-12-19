@@ -16,6 +16,7 @@ from the implementation Git root without that mount.
 |-------------|-------------------|
 | UC-023 | PIEN-FRQ-20260612-210000-023 |
 | UC-026 | PIEN-FRQ-20261125-192001-001 |
+| UC-027 | PIEN-FRQ-20261219-105738-001 |
 | CMD-009 | PIEN-FRQ-20260612-210000-040 |
 | CMD-010 | PIEN-FRQ-20260612-210000-041 |
 | CMD-011 | PIEN-FRQ-20260612-210000-042 |
@@ -65,13 +66,14 @@ optional infrastructure and conventions:
 
 The coordination repositories themselves should remain normal Git repositories containing plain text: YAML coordination items, Markdown message bodies, and small metadata files.
 
-Codex is the first non-Pi agent enabled for this layer only. Humans, Pi,
-and Codex use the same `pien coord` helpers, attachment, checkout, issue
-namespaces, and Git lifecycle. Core installation and coordination do not
-need an agent, Bubblewrap, or Nix. Agent selection does not change worker
-identity or role metadata. The Codex adapter points to project-owned rules,
-skills, and optional role guidance before bundled defaults. Startup does
-not mutate or synchronize coordination state. See the
+Codex and Claude Code are host-native non-Pi agents enabled for this layer
+only. Humans, Pi, Codex, and Claude Code use the same `pien coord` helpers,
+attachment, checkout, issue namespaces, and Git lifecycle. Core
+installation and coordination do not need an agent, Bubblewrap, or Nix.
+Agent selection does not change worker identity or role metadata. Each
+host-native adapter points to project-owned rules, skills, and optional
+role guidance before bundled defaults. Startup does not mutate or
+synchronize coordination state. See the
 [command namespace design](pien-command-namespace.md) for the launch and
 permissions boundary.
 

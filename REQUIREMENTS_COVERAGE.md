@@ -4,8 +4,8 @@ This file is generated from active requirement items and `designs/*.md`.
 
 ## Summary
 
-- Requirements: 186
-- Covered by design: 185
+- Requirements: 188
+- Covered by design: 187
 - Not covered by design: 1
 
 ## Coverage by requirement
@@ -35,6 +35,7 @@ This file is generated from active requirement items and `designs/*.md`.
 | UC-015 | PIEN-FRQ-20260612-210000-015 | designs/bubblewrap-sandbox.md |
 | CRQ-016 | PIEN-CRQ-20261125-192006-001 | designs/pien-command-namespace.md |
 | UC-016 | PIEN-FRQ-20260612-210000-016 | designs/launcher-layering.md |
+| CRQ-017 | PIEN-CRQ-20261219-105738-001 | designs/pien-command-namespace.md |
 | UC-017 | PIEN-FRQ-20260612-210000-017 | designs/nix-runtime.md |
 | UC-018 | PIEN-FRQ-20260612-210000-018 | designs/nix-runtime.md |
 | UC-019 | PIEN-FRQ-20260612-210000-019 | designs/nix-runtime.md |
@@ -47,6 +48,7 @@ This file is generated from active requirement items and `designs/*.md`.
 | FLAKE-002 | PIEN-FRQ-20260612-210000-025 | designs/nix-runtime.md |
 | UC-025 | PIEN-FRQ-20260701-110508-001 | designs/host-runtime.md |
 | UC-026 | PIEN-FRQ-20261125-192001-001 | designs/agent-coordination.md |
+| UC-027 | PIEN-FRQ-20261219-105738-001 | designs/agent-coordination.md |
 | FLAKE-003 | PIEN-FRQ-20260612-210000-026 | designs/nix-runtime.md |
 | FLAKE-004 | PIEN-FRQ-20260612-210000-027 | designs/nix-runtime.md |
 | FLAKE-005 | PIEN-FRQ-20260612-210000-028 | designs/nix-runtime.md |
