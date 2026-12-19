@@ -550,9 +550,11 @@ utilities must already be available for host-runtime use.
   arbitrary Git installs as trusted-code installs; mutable branches are useful
   for latest/development workflows but are not reproducible.
 
-- **Upgrade or repair an existing local installation.** Re-run the same
-  installer command with the same prefix, or run `pien update --prefix PREFIX`
-  from the outer terminal. From a direct checkout where `pi-en-update` is not
+- **Upgrade or repair an existing local installation.** Re-run the installer
+  with the same prefix, or run `pien update` from the outer terminal with the
+  [source options for your install type](#refreshing-coordination-tooling).
+  The installed updater uses its original prefix unless you pass
+  `--prefix PREFIX`. From a direct checkout where `pi-en-update` is not
   installed, pass explicit source options, for example `pien update --url
   https://github.com/u2up/pi-en.git --ref main --prefix "$HOME/.local"`. To
   remove installed files later, use the manifest-backed uninstall command:
@@ -2123,6 +2125,15 @@ of the implementation checkout whose item tests you want to check:
      it reuses the recorded ref, so a pinned tag or `COMMIT@BRANCH` will not
      advance to a newer `main`. Specify a newer `--ref` (and `--url` if changing
      the source).
+
+     For archive installs, bare `pien update` does not reuse the archive
+     source. Use `pien update --ref REF` for the desired release, adding
+     `--repo OWNER/REPO` for a fork (the default is `u2up/pi-en`), or run
+     `pien update --artifact-url URL` again with the desired archive URL.
+
+     For installs from a local checkout or unpacked archive, rerun
+     `./scripts/pi-en-install-non-nix --prefix PREFIX` from the updated source
+     root, using the same prefix as the existing install.
 2. `pien coord pull` to fetch current coordination content.
 3. `pien coord rules upgrade --preview`, then apply or selectively merge.
 4. If you vendor coordination helpers under `scripts/`, refresh them from the

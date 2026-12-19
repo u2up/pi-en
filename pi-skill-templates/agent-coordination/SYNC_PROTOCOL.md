@@ -164,6 +164,15 @@ want to check:
      installs it reuses the recorded ref. A pinned tag or `COMMIT@BRANCH`
      will not advance to a newer `main`; pass `--ref` explicitly to select a
      newer ref, and `--url` if changing the source.
+
+     For archive installs, bare `pien update` does not reuse the archive
+     source. Use `pien update --ref REF` for the desired release, adding
+     `--repo OWNER/REPO` for a fork (the default is `u2up/pi-en`), or run
+     `pien update --artifact-url URL` again with the desired archive URL.
+
+     For installs from a local checkout or unpacked archive, rerun
+     `./scripts/pi-en-install-non-nix --prefix PREFIX` from the updated source
+     root, using the same prefix as the existing install.
 2. Fetch current coordination content:
 
    ```bash

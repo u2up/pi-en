@@ -65,6 +65,9 @@ shared_phrases=(
   'With no arguments it only refreshes'
   '`--url` or `--ref` can also change `flake.nix`'
   'COMMIT@BRANCH'
+  'bare `pien update` does not reuse the archive source'
+  '`--repo OWNER/REPO` for a fork (the default is `u2up/pi-en`)'
+  '`./scripts/pi-en-install-non-nix --prefix PREFIX` from the updated source root, using the same prefix'
   'Bubblewrap sandbox'
   'Node.js on `PATH`'
   'Nix-store `pien` shadows'
@@ -86,6 +89,10 @@ for section in "$tmp/protocol-section" "$tmp/readme-section"; do
     '`nix flake update pi-en`' \
     'start a fresh project devshell' \
     'Outside Nix, `pien update` updates the installed prefix' \
+    '`pien update --ref REF`' \
+    '`--repo OWNER/REPO`' \
+    '`pien update --artifact-url URL`' \
+    '`./scripts/pi-en-install-non-nix --prefix PREFIX`' \
     'pien coord pull' \
     'pien coord rules upgrade --preview' \
     'selected Pi-en release or revision before linting' \
