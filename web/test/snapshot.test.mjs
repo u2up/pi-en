@@ -10,10 +10,15 @@ import { loadSnapshot } from '../snapshot.mjs';
 const scripts = fileURLToPath(new URL('../../scripts/', import.meta.url));
 const realGit = execFileSync('bash', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
 const alphaIssue = 'repos/alpha/issues/open/alpha-issue.yaml';
-const betaIssue = 'repos/beta/issues/done/beta-issue.yaml';
+const betaId = 'SNAP-ISS-20261219-130000-001';
+const betaIssue = `repos/beta/issues/done/${betaId}.yaml`;
 const notePath = 'notes/legacy-note.md';
 const actor = { id: 'dev', role: 'developer' };
-const ref = { repo: 'beta', branch: 'main', commit: 'a'.repeat(40) };
+const refs = [
+  { repo: 'beta', branch: '2026', commit: 'a'.repeat(40) },
+  { repo: 'beta', branch: '0007', commit: '0'.repeat(39) + '7' },
+  { repo: 'beta', branch: 'true', commit: 'b'.repeat(40) },
+];
 
 function fixture(t) {
   const dir = mkdtempSync(join(tmpdir(), 'pien snapshot ; '));
@@ -46,7 +51,12 @@ function seed({ write }) {
   write('repos/alpha/REPO.md', '---\nrepo_id: alpha\nstatus: active\naliases: [old-alpha]\n---\n# Alpha repo\n');
   write('repos/beta/REPO.md', '---\nrepo_id: beta\nstatus: retired\n---\n# Beta repo\n');
   write(alphaIssue, issue('alpha-issue', 'Claimed issue', 'claimed') + 'owner: dev\n');
-  write(betaIssue, issue('beta-issue', 'Done issue', 'done') + `owner: dev
+  const refYaml = execFileSync('bash', ['-c', `
+. "$1/pi-en-coord-lib.sh"
+shift
+for ref; do coord_write_implementation_ref_yaml '      ' "$ref"; done
+`, 'snapshot-refs', scripts, ...refs.map(({ repo, branch, commit }) => `${repo}:${branch}@${commit}`)], { encoding: 'utf8' });
+  write(betaIssue, issue(betaId, 'Done issue', 'done') + `owner: dev
 reviewed: yes
 verified: 0
 verification_blocked: true
@@ -62,10 +72,7 @@ events:
     actor: { id: dev, role: developer }
     message: msg-2
     implementation_refs:
-      - repo: beta
-        branch: main
-        commit: ${ref.commit}
-messages:
+${refYaml}messages:
   - id: msg-1
     event: evt-1
     body: Opened.
@@ -128,7 +135,8 @@ test('loads the committed two-repo registry and agrees with CLI list and show', 
   assert.equal(alpha.status, 'claimed');
   assert.equal(alpha.owner, 'dev');
   assert.equal(alpha.verification_blocked, false);
-  const beta = load.items.get('beta-issue');
+  const beta = load.items.get(betaId);
+  assert.match(coord(f.dir, 'show', betaId), /^        branch: 2026$/m);
   assert.equal(beta.status, 'done');
   assert.equal(beta.reviewed, true);
   assert.equal(beta.verified, false);
@@ -138,7 +146,7 @@ test('loads the committed two-repo registry and agrees with CLI list and show', 
   assert.deepEqual(beta.events.map(({ id }) => id), ['evt-1', 'evt-2']);
   assert.equal(beta.events[1].at, '2026-12-19T13:00:00Z');
   assert.deepEqual(beta.events[1].actor, actor);
-  assert.deepEqual(beta.events[1].implementation_refs, [ref]);
+  assert.deepEqual(beta.events[1].implementation_refs, refs);
   assert.equal(beta.events[1].message, beta.messages[1].id);
   assert.equal(beta.events[1].id, beta.messages[1].event);
   assert.equal(beta.messages[1].body, 'Done with **evidence**.');
@@ -215,6 +223,42 @@ test('reports invalid, oversized and duplicate records without exposing their co
   assert.match(warnings.get('notes/binary.yaml'), /UTF-8/);
   assert.match(warnings.get('repos/broken/REPO.md'), /manifest path/);
   assert.doesNotMatch(JSON.stringify(load.warnings), /SECRET|unterminated|second document/);
+});
+
+test('rejects generated IDs in the wrong file and dangling history links', async (t) => {
+  const f = fixture(t);
+  seed(f);
+  const mismatch = 'notes/SNAP-NOTE-20261219-130001-001.yaml';
+  const wrongId = 'SNAP-NOTE-20261219-130001-002';
+  f.write(mismatch, `schema: coordination-item/v1\nid: ${wrongId}\ntype: note\nbody: private invalid body\n`);
+  f.write('notes/old-note-slug.yaml', 'id: old-note-id\ntype: note\nbody: Historical note.\n');
+
+  const history = `current: { event: evt-1, message: msg-1 }
+events:
+  - { id: evt-1, type: done, message: msg-1 }
+messages:
+  - { id: msg-1, event: evt-1, body: private invalid history }
+`;
+  const broken = [
+    [history.replaceAll('message: msg-1', 'message: msg-missing'), 'Unresolved current history link'],
+    [history.replace('event: evt-1', 'event: evt-missing'), 'Unresolved current history link'],
+    [history.replace('type: done, message: msg-1', 'type: done, message: msg-missing'), 'Unresolved event message link'],
+    [history.replace('event: evt-1, body', 'event: evt-missing, body'), 'Unresolved message event link'],
+  ];
+  const expected = [{ path: mismatch, reason: 'Item ID does not match its filename' }];
+  for (const [i, [contents, reason]] of broken.entries()) {
+    const id = `SNAP-ISS-20261219-130002-00${i + 1}`;
+    const path = `repos/beta/issues/done/${id}.yaml`;
+    f.write(path, issue(id, 'Broken issue', 'done') + contents);
+    expected.push({ path, reason });
+  }
+  f.commit();
+  const load = await loadSnapshot(f.dir);
+  assert.deepEqual(load.warnings, expected);
+  assert.equal(load.items.size, 9);
+  assert.equal(load.items.get('old-note-id').body, 'Historical note.');
+  assert.equal(load.items.has(wrongId), false);
+  for (const { path } of expected) assert.ok(![...load.items.values()].some((item) => item.path === path));
 });
 
 test('pins one HEAD across a concurrent advance and uses only read plumbing', async (t) => {

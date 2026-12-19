@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { isAlias, isMap, parseDocument, visit } from 'yaml';
+import { isAlias, isMap, isScalar, isSeq, parseDocument, visit } from 'yaml';
 
 const roots = ['PROJECT.md', 'repos', 'requirements', 'decisions', 'notes', 'todos'];
 const catalogTypes = new Map([
@@ -11,6 +11,7 @@ const issueDirectories = new Map([
   ['done', ['done']], ['closed', ['closed']],
 ]);
 const idPattern = /^[a-z0-9][a-z0-9._-]*$/i;
+const generatedIdPattern = /^[A-Z0-9]+-[A-Z0-9]{1,4}-[0-9]{8}-[0-9]{6}-[0-9]{3}$/;
 const repoPattern = /^[a-z][a-z0-9._-]*[a-z0-9]$/;
 const oidPattern = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 const recordBytes = 256 * 1024;
@@ -95,6 +96,38 @@ const nonempty = (value) => isString(value) && value.trim().length > 0;
 const isId = (value) => isString(value) && idPattern.test(value);
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 
+const mapField = (map, key) => isMap(map) ? map.get(key, true) : undefined;
+const sequenceItems = (node) => isSeq(node) ? node.items : [];
+
+function preserveText(node) {
+  // The coordination writer can emit unquoted text such as branch: 0007.
+  // Keep the original spelling, not String(7), and leave YAML null intact.
+  if (isScalar(node) && node.type === 'PLAIN' &&
+      (typeof node.value === 'number' || typeof node.value === 'boolean')) node.value = node.source;
+}
+
+function preserveTextFields(map, ...keys) {
+  for (const key of keys) preserveText(mapField(map, key));
+}
+
+function preserveCoordText(root) {
+  // Only names/labels/IDs, not flags or numeric metadata like render_order.
+  preserveTextFields(root, 'id', 'type', 'title', 'owner', 'category', 'status', 'project',
+    'item_key', 'repo_id', 'requirement_key', 'testability_note');
+  for (const key of ['related', 'aliases', 'remotes', 'domain_generated_files']) {
+    for (const node of sequenceItems(mapField(root, key))) preserveText(node);
+  }
+  preserveTextFields(mapField(root, 'current'), 'event', 'message');
+  for (const event of sequenceItems(mapField(root, 'events'))) {
+    preserveTextFields(event, 'id', 'type', 'at', 'message', 'owner');
+    preserveTextFields(mapField(event, 'actor'), 'id', 'role');
+    for (const ref of sequenceItems(mapField(event, 'implementation_refs'))) {
+      preserveTextFields(ref, 'repo', 'branch', 'commit');
+    }
+  }
+  for (const message of sequenceItems(mapField(root, 'messages'))) preserveTextFields(message, 'id', 'event');
+}
+
 function parseRecord(bytes, markdown) {
   let text;
   try {
@@ -121,6 +154,7 @@ function parseRecord(bytes, markdown) {
         requireRecord(!['__proto__', 'constructor', 'prototype', '<<'].includes(node.key.value), 'Unsupported YAML mapping key');
       }
     });
+    preserveCoordText(doc.contents);
     data = doc.toJS({ maxAliasCount: 0 });
   } catch (error) {
     if (error instanceof InvalidRecord) throw error;
@@ -172,10 +206,10 @@ function issueFlag(value) {
 }
 
 function validateHistory(item) {
-  for (const key of ['events', 'messages']) {
+  const historyIds = { events: new Set(), messages: new Set() };
+  for (const [key, ids] of Object.entries(historyIds)) {
     if (item[key] == null) continue;
     requireRecord(Array.isArray(item[key]), 'Invalid event or message history');
-    const ids = new Set();
     for (const entry of item[key]) {
       requireRecord(isObject(entry) && isId(entry.id) && !ids.has(entry.id), 'Invalid or duplicate history ID');
       ids.add(entry.id);
@@ -197,9 +231,15 @@ function validateHistory(item) {
   }
   requireRecord(item.current == null || (isObject(item.current) &&
     [item.current.event, item.current.message].every((ref) => ref == null || isId(ref))), 'Invalid current history links');
+  const resolves = (ref, key) => ref == null || historyIds[key].has(ref);
+  requireRecord(resolves(item.current?.event, 'events') && resolves(item.current?.message, 'messages'),
+    'Unresolved current history link');
+  requireRecord((item.events ?? []).every(({ message }) => resolves(message, 'messages')), 'Unresolved event message link');
+  requireRecord((item.messages ?? []).every(({ event }) => resolves(event, 'events')), 'Unresolved message event link');
 }
 
-function makeItem(data, id, path, { repoId, types, states }) {
+function makeItem(data, id, path, { stem, repoId, types, states }) {
+  requireRecord(!generatedIdPattern.test(id) || id === stem, 'Item ID does not match its filename');
   const type = canonicalType(data.type);
   requireRecord(types.includes(type), 'Item type does not match its catalog');
   requireRecord(data.status == null || nonempty(data.status), 'Invalid item status');
