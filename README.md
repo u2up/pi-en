@@ -624,8 +624,17 @@ utilities must already be available for host-runtime use.
   The installed updater uses its original prefix unless you pass
   `--prefix PREFIX`. From a direct checkout where `pi-en-update` is not
   installed, pass explicit source options, for example `pien update --url
-  https://github.com/u2up/pi-en.git --ref main --prefix "$HOME/.local"`. To
-  remove installed files later, use the manifest-backed uninstall command:
+  https://github.com/u2up/pi-en.git --ref main --prefix "$HOME/.local"`.
+
+  When upgrading an installation that predates Claude Code support, run
+  `./scripts/pi-en-install-non-nix --prefix PREFIX` from the new checkout or
+  unpacked release, using your existing prefix. The old `pien update` runs the
+  old installer, which copies the new adapter into `share/pi-en/scripts/` but
+  does not install or track `bin/pi-en-claude`. If you already ran that update,
+  running the new installer repairs the prefix. For a Git-source installation,
+  pass `--url URL --ref REF` to the new installer to keep Git origin tracking.
+
+  To remove installed files later, use the manifest-backed uninstall command:
 
   ```bash
   pi-en-uninstall

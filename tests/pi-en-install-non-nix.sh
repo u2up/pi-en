@@ -123,6 +123,46 @@ PI_EN_INSIDE_SANDBOX=0 "$local_prefix/bin/pien" update --artifact-url "file://$p
 assert_adapter_removed "$local_prefix" pi-en-claude
 assert_adapter_installed "$local_prefix" pi-en-codex
 
+# Model the pre-Claude installer as well as its payload, without requiring Git
+# history. Its installed updater uses that installer for the first upgrade.
+legacy_root="$workdir/legacy-source"
+legacy_prefix="$workdir/legacy-prefix"
+mkdir -p "$legacy_root"
+tar -xzf "$pre_claude_archive" -C "$legacy_root" --strip-components=1
+awk '
+  /^for name in pi-en-codex pi-en-claude; do$/ {
+    sub(/ pi-en-claude/, "")
+    matched++
+  }
+  { print }
+  END { if (matched != 1) exit 1 }
+' "$repo_root/scripts/pi-en-install-non-nix" > "$workdir/legacy-installer"
+mv "$workdir/legacy-installer" "$legacy_root/scripts/pi-en-install-non-nix"
+bash "$legacy_root/scripts/pi-en-install-non-nix" --prefix "$legacy_prefix"
+assert_adapter_removed "$legacy_prefix" pi-en-claude
+assert_adapter_installed "$legacy_prefix" pi-en-codex
+
+PI_EN_INSIDE_SANDBOX=0 "$legacy_prefix/bin/pien" update --artifact-url "file://$archive"
+legacy_manifest="$legacy_prefix/share/pi-en/install-manifest"
+assert_file "$legacy_prefix/share/pi-en/scripts/pi-en-claude"
+grep -Fxq "$legacy_prefix/share/pi-en/scripts/pi-en-claude" "$legacy_manifest"
+if [ -e "$legacy_prefix/bin/pi-en-claude" ] || [ -L "$legacy_prefix/bin/pi-en-claude" ] ||
+    grep -Fxq "$legacy_prefix/bin/pi-en-claude" "$legacy_manifest"; then
+  echo 'the legacy installer should not create or track a Claude wrapper' >&2
+  exit 1
+fi
+(
+  cd "$workdir"
+  export PATH="$workdir/stub-bin:$PATH"
+  unset PI_EN_INSIDE_SANDBOX PI_EN_COORD_DIR PI_EN_COORD_ROLE
+  "$legacy_prefix/bin/pien" --agent claude -- 'Inspect installation'
+)
+
+# Running the new checkout's installer against the existing prefix repairs it.
+"$repo_root/scripts/pi-en-install-non-nix" --prefix "$legacy_prefix"
+assert_adapter_installed "$legacy_prefix" pi-en-claude
+assert_adapter_installed "$legacy_prefix" pi-en-codex
+
 # Model a pre-Codex payload without depending on repository history.
 rm "$archive_root/scripts/pi-en-codex"
 pre_codex_archive="$workdir/pi-en-pre-codex.tar.gz"
