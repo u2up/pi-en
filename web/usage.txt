@@ -1,0 +1,15 @@
+pi-en-web - serve the read-only coordination browser
+
+Usage:
+  pien web [--coord-dir DIR] [--port PORT]
+
+Options:
+  --coord-dir DIR  Coordination Git checkout. Default: PI_EN_COORD_DIR or the
+                   .pi-en/coordination clone discovered from the project root.
+  --port PORT      IPv4 loopback port. Default: 8765. Use 0 to let the
+                   operating system choose a free port.
+  -h, --help       Show this help without starting a listener.
+
+The command binds only 127.0.0.1 and runs in the foreground. It prints the
+actual URL and a one-time pairing code in this terminal; the code expires
+after five minutes. Run it from the outer terminal, not inside Pi's sandbox.

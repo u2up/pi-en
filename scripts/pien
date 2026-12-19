@@ -96,6 +96,7 @@ Usage:
   pien shell [launcher options] [shell args...]
   pien sandbox [pi args...]
   pien sandbox shell [shell args...]
+  pien web [--coord-dir DIR] [--port PORT]
   pien coord <command> [args...]
   pien behavior <command> [args...]
   pien roles serial [args...]
@@ -113,6 +114,7 @@ Commands:
   raw                 Run pi-en with --raw (existing command: pi-en --raw)
   shell               Run a pi-en shell (existing command: pi-en-shell)
   sandbox             Run the sandbox helper (existing command: pi-en-bwrap)
+  web                 Serve the read-only coordination browser on loopback
   coord               Coordination helpers (existing commands: pi-en-coord-*)
   behavior            Project-owned behavior specifications
   roles serial        Serial role orchestrator (existing command: pi-en-serial-roles)
@@ -568,6 +570,7 @@ _pien() {
       done
       ;;
     sandbox) command_path="sandbox" ;;
+    web) command_path="web" ;;
     roles)
       command_path="roles"
       [ "${words[2]:-}" = "serial" ] && command_path="roles serial"
@@ -624,6 +627,7 @@ _pien() {
       raw) option_words="--help -h" ;;
       roles\ serial) option_words="--agent --agent= --role --limit --coord-dir --help -h" ;;
       recipe\ flake-agent-shell) option_words="--help -h" ;;
+      web) option_words="--coord-dir --port --help -h" ;;
       install) option_words="--prefix --check-deps --url --ref --repo --artifact-url --help -h" ;;
       update) option_words="--prefix --check-deps --url --ref --repo --artifact-url --help -h" ;;
       uninstall) option_words="--prefix --help -h" ;;
@@ -634,7 +638,7 @@ _pien() {
   fi
 
   case "$cword" in
-    1) COMPREPLY=( $(_pien_comp_words "run raw shell sandbox coord behavior roles recipe install update uninstall diagnostics version help completion") ); return 0 ;;
+    1) COMPREPLY=( $(_pien_comp_words "run raw shell sandbox web coord behavior roles recipe install update uninstall diagnostics version help completion") ); return 0 ;;
   esac
 
   case "${words[1]:-}" in
@@ -665,7 +669,7 @@ _pien() {
       ;;
     help)
       case "${words[2]:-}" in
-        "") [ "$cword" -eq 2 ] && COMPREPLY=( $(_pien_comp_words "run raw shell sandbox coord roles recipe install update uninstall diagnostics version completion") ) ;;
+        "") [ "$cword" -eq 2 ] && COMPREPLY=( $(_pien_comp_words "run raw shell sandbox web coord roles recipe install update uninstall diagnostics version completion") ) ;;
         coord)
           case "${words[3]:-}" in
             "") [ "$cword" -eq 3 ] && COMPREPLY=( $(_pien_comp_words "bootstrap init clone status list show new claim done review verify close pull push lint repo rules requirements") ) ;;
@@ -822,6 +826,7 @@ help_dispatch() {
     behavior) run_command_help pi-en-behavior ;;
     shell) run_command_help pi-en-shell ;;
     sandbox) run_command_help pi-en-bwrap ;;
+    web) run_command_help pi-en-web ;;
     install) run_command_help pi-en-install-non-nix ;;
     update)
       if command -v pi-en-update >/dev/null 2>&1; then
@@ -928,6 +933,13 @@ case "${1:-}" in
         ;;
     esac
     exec_command pi-en-bwrap "$@"
+    ;;
+  web)
+    shift
+    if [ "${PI_EN_INSIDE_SANDBOX:-0}" = "1" ]; then
+      sandbox_outer_only web "$@"
+    fi
+    exec_command pi-en-web "$@"
     ;;
   behavior)
     shift

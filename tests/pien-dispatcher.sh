@@ -46,7 +46,7 @@ for name in \
   pi-en-coord-push pi-en-coord-lint pi-en-coord-repo \
   pi-en-coord-upgrade-rules pi-en-coord-generate-requirements \
   pi-en-coord-generate-requirements-coverage pi-en-serial-roles \
-  pi-en-install-non-nix pi-en-update pi-en-uninstall; do
+  pi-en-install-non-nix pi-en-update pi-en-uninstall pi-en-web; do
   make_stub "$name"
 done
 
@@ -89,6 +89,10 @@ run_case $'cmd=pi-en\narg=--runtime=host\narg=--raw\narg=--agent=codex' run --ru
 run_case $'cmd=pi-en\narg=--raw\narg=--runtime\narg=host\narg=--flake\narg=.#agent\narg=--devshell=agent\narg=--\narg=run' raw --runtime host --flake .#agent --devshell=agent -- run
 run_case $'cmd=pi-en-shell\narg=--runtime\narg=nix' shell --runtime nix
 run_case $'cmd=pi-en-bwrap\narg=--continue' sandbox --continue
+run_case $'cmd=pi-en-web\narg=--coord-dir\narg=/tmp/coord\narg=--port\narg=0' web --coord-dir /tmp/coord --port 0
+run_case $'cmd=pi-en-web\narg=--port\narg=0' --agent pi web --port 0
+run_case $'cmd=pi-en-web\narg=--port\narg=0' --agent codex web --port 0
+run_case $'cmd=pi-en-web\narg=--port\narg=0' --agent claude web --port 0
 run_case $'cmd=pi-en-bwrap\narg=--shell\narg=--\narg=-l' sandbox shell -- -l
 run_case $'cmd=pi-en-behavior\narg=lint\narg=--project-root\narg=/tmp/project' behavior lint --project-root /tmp/project
 run_case $'cmd=pi-en-bootstrap-coordination\narg=--help' coord bootstrap --help
@@ -182,6 +186,7 @@ run_sandbox_outer_only_case install --prefix /tmp/pien
 run_sandbox_outer_only_case update --help
 run_sandbox_outer_only_case update --prefix /tmp/pien
 run_sandbox_outer_only_case uninstall --prefix /tmp/pien
+run_sandbox_outer_only_case web --port 0
 
 run_sandbox_safe_no_dispatch_case() {
   local args=("$@")
@@ -284,6 +289,10 @@ assert_no_completion codex -- --agent c
 assert_no_completion claude -- --agent cl
 assert_completion coverage coord requirements c
 assert_completion serial roles s
+assert_completion web w
+assert_completion --coord-dir web --
+assert_completion --port web --
+assert_no_completion --runtime web --
 assert_completion recipe r
 assert_completion flake-agent-shell recipe f
 assert_completion update u
@@ -362,6 +371,7 @@ for snippet in \
   'pien raw' \
   'pien diagnostics' \
   'pien update [args...]' \
+  'pien web [--coord-dir DIR] [--port PORT]' \
   'pien version'; do
   if ! grep -Fq -- "$snippet" <<<"$help_output"; then
     echo "pien help missed command, recipe, or runtime launcher guidance: $snippet" >&2
@@ -411,6 +421,11 @@ case "$update_help_output" in
 esac
 make_stub pi-en-update
 
+PIEN_TEST_LOG="$tmp_dir/log" PATH="$tmp_dir/bin:$PATH" "$tmp_dir/support/pien" help web
+case "$(cat "$tmp_dir/log")" in
+  $'cmd=pi-en-web\narg=--help') ;;
+  *) echo "pien help web did not dispatch to pi-en-web help" >&2; exit 1 ;;
+esac
 PIEN_TEST_LOG="$tmp_dir/log" PATH="$tmp_dir/bin:$PATH" "$tmp_dir/support/pien" help run
 case "$(cat "$tmp_dir/log")" in
   $'cmd=pi-en\narg=--help') ;;

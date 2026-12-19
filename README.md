@@ -1201,6 +1201,7 @@ installation, or start a new Pi sandbox:
 | `pien update ...` | Update from the outer terminal or mkPiShell devshell with context-specific `pien update ...`; inside Pi's Bubblewrap sandbox it remains blocked. |
 | `pien uninstall ...` | Uninstall from the outer terminal with `pien uninstall ...`. |
 | `pien roles serial ...` | Run serial orchestration from the outer terminal; `pien roles serial --help` is allowed inside Pi for guidance. |
+| `pien web ...` | Serve the read-only coordination browser from the outer terminal with `pien web ...`; `pien help web` is allowed inside Pi. |
 
 Inside Pi, use the sandbox-safe subset for discovery, diagnostics, recipes, and
 coordination state that is already available in the sandbox:
@@ -1227,6 +1228,7 @@ humans and agents see consistent operational advice.
 | `pien shell [shell args...]` | `pi-en-shell [shell args...]` |
 | `pien sandbox [pi args...]` | `pi-en-bwrap [pi args...]` |
 | `pien sandbox shell [shell args...]` | `pi-en-bwrap --shell -- [shell args...]` |
+| `pien web [--coord-dir DIR] [--port PORT]` | `pi-en-web [--coord-dir DIR] [--port PORT]` |
 | `pien coord bootstrap [options]` | `pi-en-bootstrap-coordination [options]` |
 | `pien coord init [options]` | `pi-en-coord-init [options]` |
 | `pien coord clone [options] [remote]` | `pi-en-coord-clone [options] [remote]` |
@@ -1274,6 +1276,41 @@ Completion covers top-level commands, nested `coord`, `roles`, `sandbox`, and
 `completion` subcommands, and known options for representative leaf commands,
 including update source options such as `--url`, `--ref`, `--prefix`,
 `--artifact-url`, and `--check-deps`.
+
+#### `pien web`: read-only coordination browser
+
+`pien web [--coord-dir DIR] [--port PORT]` serves a read-only HTML view of one
+coordination checkout. It is the source-checkout and Nix entry point for the
+paired browser described in `designs/pien-web.md`. Run it from the outer
+terminal. It binds only `127.0.0.1`, defaults to port `8765`, and accepts
+`--port 0` to choose a free port. `--coord-dir` overrides `PI_EN_COORD_DIR` and
+the ordinary `.pi-en/coordination` discovery order.
+
+The command prints the actual URL and a one-time pairing code in the terminal.
+Open the URL and enter the code within five minutes; the browser then receives
+a host-only session cookie. Reloading a page re-reads the committed `HEAD`, so
+`pien coord pull` (or any local commit) followed by a page reload shows the new
+commit without restarting the server. HTTP requests never write to Git, sync,
+or change the bind address. Press Ctrl-C to stop; restarting invalidates the
+old session and pairing code.
+
+Source checkouts install the locked Web dependencies once. The server never
+installs or fetches packages at startup:
+
+```bash
+npm ci --prefix web --ignore-scripts
+pien web
+```
+
+When Node is missing, `pien web` fails with an actionable message before
+binding. Help (`pien help web`, `pien web --help`) needs neither Node nor a
+listener, and `pien web` is blocked inside Pi's sandbox like the other
+outer-terminal launcher commands.
+
+`nix run .#pien -- web` uses the flake-pinned Web runtime instead of a source
+`npm ci`. The Web sources, Node runtime, and locked `node_modules` are packaged
+by `pi-en.lib.mkPiEnWeb` and attached only to the `pien` dispatcher that opts
+in. Web stays out of `mkRuntime`, the Bubblewrap tools, and `pi-core`.
 
 ### Lower-level entrypoints
 

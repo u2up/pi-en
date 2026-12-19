@@ -121,7 +121,35 @@
           exec -a pi-en-shell ${pkgs.bash}/bin/bash ${./scripts/pi-en-launcher} "$@"
         '';
 
-      mkPien = pkgs: { includeCoordinationHelpers ? true }:
+      # Build the locked Web runtime as a separate package tree. The Web
+      # node_modules and sources are deliberately not part of mkRuntime, the
+      # Bubblewrap tools, or pi-core; only the pien dispatcher that opts in
+      # pulls this tree onto its runtime PATH.
+      mkWebNodeModules = pkgs:
+        pkgs.importNpmLock.buildNodeModules {
+          npmRoot = ./web;
+          nodejs = pkgs.nodejs;
+        };
+
+      mkPiEnWeb = pkgs:
+        let
+          webRoot = pkgs.runCommand "pi-en-web-root" { } ''
+            mkdir -p "$out"
+            cp -R ${./web}/. "$out/"
+            chmod -R u+w "$out"
+            rm -rf "$out/node_modules"
+            ln -s ${mkWebNodeModules pkgs}/node_modules "$out/node_modules"
+          '';
+        in
+        pkgs.writeShellScriptBin "pi-en-web" ''
+          set -euo pipefail
+          export PI_EN_WEB_ROOT="${webRoot}"
+          export PI_EN_COORD_LIB="${./scripts/pi-en-coord-lib.sh}"
+          export PATH="${pkgs.nodejs}/bin:''${PATH:-}"
+          exec ${pkgs.bash}/bin/bash ${./scripts/pi-en-web} "$@"
+        '';
+
+      mkPien = pkgs: { includeCoordinationHelpers ? true, includeWeb ? true }:
         let
           codexAdapter = pkgs.writeShellScriptBin "pi-en-codex" ''
             export PI_EN_COORD_TEMPLATE_DIR="''${PI_EN_COORD_TEMPLATE_DIR:-${./pi-skill-templates/agent-coordination}}"
@@ -134,6 +162,7 @@
             exec ${pkgs.bash}/bin/bash ${./scripts/pi-en-claude} "$@"
           '';
           coordinationCommands = if includeCoordinationHelpers then builtins.attrValues (mkAgentCoordCommands pkgs) else [ ];
+          webCommands = if includeWeb then [ (mkPiEnWeb pkgs) ] else [ ];
           installCommands = builtins.attrValues (mkInstallNonNixCommands pkgs);
           runtimePath = pkgs.lib.makeBinPath ((mkRuntime pkgs) ++ [
             codexAdapter
@@ -142,7 +171,7 @@
             (mkPiEnShell pkgs)
             (mkPiBwrap pkgs)
             (mkPiEnBehavior pkgs)
-          ] ++ installCommands ++ coordinationCommands);
+          ] ++ installCommands ++ coordinationCommands ++ webCommands);
           pienBin = pkgs.writeShellScriptBin "pien" ''
             set -euo pipefail
             # nix run need not put the app on PATH. Keep its dispatcher
@@ -332,6 +361,8 @@
           mkPiEn
           mkPiEnShell
           mkPiEnBehavior
+          mkPiEnWeb
+          mkWebNodeModules
           mkPien
           mkPiEnNixUpdate
           mkInstallNonNixCommands
@@ -375,7 +406,8 @@
           sed -i '1c #!${pkgs.bash}/bin/bash' "$out/tests/behaviors/adapter.sh"
           chmod +x "$out/tests/behaviors/adapter.sh"
         '';
-        piCorePien = mkPien pkgs { includeCoordinationHelpers = false; };
+        piCorePien = mkPien pkgs { includeCoordinationHelpers = false; includeWeb = false; };
+        piEnWeb = mkPiEnWeb pkgs;
         coreRuntimePaths = (mkRuntime pkgs) ++ [
           piBwrap
           piEn
@@ -406,6 +438,7 @@
         packages = {
           default = piEn;
           pi-en = piEn;
+          pi-en-web = piEnWeb;
           pien = pien;
           pi-en-shell = piEnShell;
           pi-en-bwrap = piBwrap;
@@ -467,6 +500,14 @@
             pien uninstall --help >/dev/null
             if pien coord status --help >/dev/null 2>&1; then
               echo "pien coord leaked into pi-core" >&2
+              exit 1
+            fi
+            if command -v pi-en-web >/dev/null 2>&1; then
+              echo "pien web leaked into pi-core" >&2
+              exit 1
+            fi
+            if pien web --help >/dev/null 2>&1; then
+              echo "pien web leaked into pi-core" >&2
               exit 1
             fi
             pi-en-shell --help >/dev/null
@@ -581,6 +622,13 @@
 
           behavior-adapter-smoke = smokeCheck "pi-en-behavior-adapter-smoke" [ pien ] ''
             pien behavior --project-root ${behaviorSmokeSource} test
+          '';
+
+          pi-en-web-smoke = smokeCheck "pi-en-web-smoke" [ pien ] ''
+            help_output="$(pien web --help)"
+            for snippet in 'pien web' '--coord-dir' '--port' '127.0.0.1' 'pairing code'; do
+              grep -Fq -- "$snippet" <<<"$help_output"
+            done
           '';
         };
 

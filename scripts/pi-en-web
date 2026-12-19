@@ -1,0 +1,100 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [ -n "${PI_EN_COORD_LIB:-}" ]; then
+  # shellcheck source=/dev/null
+  . "$PI_EN_COORD_LIB"
+else
+  script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+  # shellcheck source=pi-en-coord-lib.sh
+  . "$script_dir/pi-en-coord-lib.sh"
+fi
+
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+web_root="${PI_EN_WEB_ROOT:-$(cd "$script_dir/../web" 2>/dev/null && pwd -P || printf '%s' "$script_dir/../web")}"
+
+web_die() {
+  printf 'pi-en-web: %s\n' "$*" >&2
+  exit 1
+}
+
+usage() {
+  if [ -f "$web_root/usage.txt" ]; then
+    cat -- "$web_root/usage.txt"
+  else
+    printf 'pi-en-web - serve the read-only coordination browser\n'
+    printf 'Usage: pien web [--coord-dir DIR] [--port PORT]\n'
+  fi
+}
+
+coord_dir_opt=""
+port="8765"
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --coord-dir)
+      [ "$#" -ge 2 ] || web_die "--coord-dir requires a value"
+      coord_dir_opt="$2"
+      shift 2
+      ;;
+    --coord-dir=*)
+      coord_dir_opt="${1#*=}"
+      [ -n "$coord_dir_opt" ] || web_die "--coord-dir requires a value"
+      shift
+      ;;
+    --port)
+      [ "$#" -ge 2 ] || web_die "--port requires a value"
+      port="$2"
+      shift 2
+      ;;
+    --port=*)
+      port="${1#*=}"
+      shift
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    --)
+      shift
+      [ "$#" -eq 0 ] || web_die "unexpected argument: $1"
+      ;;
+    -*)
+      web_die "unknown option: $1"
+      ;;
+    *)
+      web_die "unexpected argument: $1"
+      ;;
+  esac
+done
+
+case "$port" in
+  ''|*[!0-9]*) web_die "invalid --port: $port (expected 0..65535)" ;;
+esac
+if [ "$port" -gt 65535 ]; then
+  web_die "invalid --port: $port (expected 0..65535)"
+fi
+
+# Web binds a loopback socket and prints a one-time pairing code. It must run
+# from the operator's outer terminal, never from inside Pi's sandbox.
+if [ "${PI_EN_INSIDE_SANDBOX:-0}" = "1" ]; then
+  echo "pi-en-web: 'pien web' must be run from the outer terminal, not inside Pi's sandbox." >&2
+  echo "pi-en-web: inside the sandbox, use 'pien help web' for guidance." >&2
+  exit 2
+fi
+
+coord_dir="$(coord_resolve_dir "$coord_dir_opt")"
+
+# Node is checked only when actually launching the server. Help and argument
+# validation never need it, and the server never installs dependencies.
+if ! command -v node >/dev/null 2>&1; then
+  echo "pi-en-web: Node.js is required to run 'pien web'." >&2
+  echo "pi-en-web: install Node 20 or newer, or use 'nix run .#pien -- web'." >&2
+  exit 127
+fi
+if [ ! -f "$web_root/cli.mjs" ]; then
+  echo "pi-en-web: Web CLI not found at $web_root/cli.mjs" >&2
+  exit 1
+fi
+
+exec node "$web_root/cli.mjs" --coord-dir "$coord_dir" --port "$port"

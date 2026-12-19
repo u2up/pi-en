@@ -23,11 +23,18 @@ assert.doesNotMatch(readme, new RegExp(legacyConfigFile.replace(/\./g, "\\.")));
 assert.doesNotMatch(design, new RegExp(legacyCoordinationPackage));
 
 assert.match(flake, /includeCoordinationHelpers \? true/);
-assert.match(flake, /mkPien = pkgs: \{ includeCoordinationHelpers \? true \}:/);
+assert.match(flake, /mkPien = pkgs: \{ includeCoordinationHelpers \? true, includeWeb \? true \}:/);
 assert.match(flake, /pien = mkPien pkgs \{ inherit includeCoordinationHelpers; \};/);
+assert.match(flake, /mkPiEnWeb = pkgs:/);
+assert.match(flake, /mkWebNodeModules = pkgs:/);
+assert.match(flake, /pkgs\.importNpmLock\.buildNodeModules/);
+assert.match(flake, /webCommands = if includeWeb then \[ \(mkPiEnWeb pkgs\) \] else \[ \];/);
+assert.match(flake, /piCorePien = mkPien pkgs \{ includeCoordinationHelpers = false; includeWeb = false; \};/);
+assert.match(flake, /pi-en-web = piEnWeb;/);
+assert.match(flake, /pien web leaked into pi-core/);
+assert.match(flake, /pi-en-web-smoke/);
 assert.match(flake, /piSandboxCommandPath = pkgs\.lib\.makeBinPath/);
 assert.match(flake, /export PI_EN_NIX_SANDBOX_COMMAND_PATH=/);
-assert.match(flake, /piCorePien = mkPien pkgs \{ includeCoordinationHelpers = false; \};/);
 assert.match(
   flake,
   /coordinationPackages = if includeCoordinationHelpers then agentCoordCommands else \[ \];/,
@@ -71,6 +78,7 @@ assert.match(readme, /`mkPiShell` defaults `includeCoordinationHelpers` to `true
 assert.match(readme, /pi-en\.packages\.\$\{system\}\.pi-core/);
 assert.match(readme, /pi-en\.packages\.\$\{system\}\.pi-en-coordination/);
 assert.match(readme, /`pi-runtime` continues to include the core runtime plus coordination helpers/);
+assert.match(readme, /pien web/);
 
 assert.match(design, /`pi-core` contains `pi-en`, `pi-en-shell`, `pi-en-bwrap`, and the runtime tools/);
 assert.match(design, /`pi-en-coordination` contains the Git-backed coordination helper commands/);
