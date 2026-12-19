@@ -690,14 +690,16 @@ chmod +x "$share_dir/scripts"/pi-en-coord-* \
   "$share_dir/scripts/pi-en-serial-roles" \
   "$share_dir/scripts/pi-en-install-non-nix"
 
-# Pinned older payloads may predate the Codex adapter. Only remove a
-# wrapper the previous install owned; leave unrelated commands alone.
-if [ -f "$share_dir/scripts/pi-en-codex" ]; then
-  chmod +x "$share_dir/scripts/pi-en-codex"
-  command_names+=(pi-en-codex)
-elif manifest_owns_wrapper pi-en-codex; then
-  rm -f "$bin_dir/pi-en-codex"
-fi
+# Pinned older payloads may predate these host-native adapters. Only remove
+# wrappers the previous install owned; leave unrelated commands alone.
+for name in pi-en-codex pi-en-claude; do
+  if [ -f "$share_dir/scripts/$name" ]; then
+    chmod +x "$share_dir/scripts/$name"
+    command_names+=("$name")
+  elif manifest_owns_wrapper "$name"; then
+    rm -f "$bin_dir/$name"
+  fi
+done
 
 /usr/bin/env bash "$share_dir/scripts/pien" completion bash > "$completion_dir/pien"
 

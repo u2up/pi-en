@@ -176,9 +176,10 @@ The non-Nix installer installs the shared command set without requiring an
 agent runtime. `--check-deps` checks installation and core coordination tools;
 agent launchers check their own executable/runtime dependencies. Requirements
 and requirements-coverage generation additionally require Node on the host.
-No Nix installation is required for these workflows. Existing Nix packaging is
-preserved; shipping the Codex adapter in a package does not add Codex support
-for `--runtime nix`.
+Both the Nix `pien` app and the non-Nix installer ship the Codex and Claude
+Code adapters, not the native CLIs. No Nix installation is required for these
+workflows, and running the Nix app does not give either host-native agent
+support for `--runtime nix`.
 
 ### Verify the native Codex launch paths
 

@@ -128,10 +128,16 @@
             export PI_EN_ROLE_MANAGER_PACKAGE="''${PI_EN_ROLE_MANAGER_PACKAGE:-${./role-manager}}"
             exec ${pkgs.bash}/bin/bash ${./scripts/pi-en-codex} "$@"
           '';
+          claudeAdapter = pkgs.writeShellScriptBin "pi-en-claude" ''
+            export PI_EN_COORD_TEMPLATE_DIR="''${PI_EN_COORD_TEMPLATE_DIR:-${./pi-skill-templates/agent-coordination}}"
+            export PI_EN_ROLE_MANAGER_PACKAGE="''${PI_EN_ROLE_MANAGER_PACKAGE:-${./role-manager}}"
+            exec ${pkgs.bash}/bin/bash ${./scripts/pi-en-claude} "$@"
+          '';
           coordinationCommands = if includeCoordinationHelpers then builtins.attrValues (mkAgentCoordCommands pkgs) else [ ];
           installCommands = builtins.attrValues (mkInstallNonNixCommands pkgs);
           runtimePath = pkgs.lib.makeBinPath ((mkRuntime pkgs) ++ [
             codexAdapter
+            claudeAdapter
             (mkPiEn pkgs)
             (mkPiEnShell pkgs)
             (mkPiBwrap pkgs)
@@ -543,6 +549,34 @@
             env -i HOME="$fixture_dir/home" PATH="$fixture_dir/bin" \
               TEST_PROJECT="$fixture_dir/project" \
               ${self.apps.${system}.pien.program} --agent codex run 'Inspect coordination'
+          '';
+
+          pien-claude-app-smoke = smokeCheck "pien-claude-app-smoke" [ pkgs.git ] ''
+            mkdir -p home bin project/nested project/.pi-en/coordination
+            touch project/.pi-en/coordination/AGENTS.md
+            git init -q project
+            cat > bin/claude <<'CLAUDE'
+            #!${pkgs.bash}/bin/bash
+            set -euo pipefail
+            test "$PWD" = "$TEST_PROJECT"
+            test "$PI_EN_COORD_DIR" = "$TEST_PROJECT/.pi-en/coordination"
+            command -v pi-en-claude >/dev/null
+            test -r "$PI_EN_COORD_TEMPLATE_DIR/SKILL.md"
+            test -r "$PI_EN_ROLE_MANAGER_PACKAGE/roles/developer.md"
+            test "$#" = 3
+            test "$1" = --append-system-prompt
+            [[ "$2" == *"$PI_EN_COORD_DIR/AGENTS.md"* ]]
+            [[ "$2" == *"$PI_EN_COORD_TEMPLATE_DIR/SKILL.md"* ]]
+            [[ "$2" == *"$PI_EN_ROLE_MANAGER_PACKAGE/roles/developer.md"* ]]
+            test "$3" = 'Inspect coordination'
+            pien coord status --help
+            CLAUDE
+            chmod +x bin/claude
+            fixture_dir="$PWD"
+            cd project/nested
+            env -i HOME="$fixture_dir/home" PATH="$fixture_dir/bin" \
+              TEST_PROJECT="$fixture_dir/project" PI_EN_COORD_ROLE=developer \
+              ${self.apps.${system}.pien.program} --agent claude run 'Inspect coordination'
           '';
 
           behavior-adapter-smoke = smokeCheck "pi-en-behavior-adapter-smoke" [ pien ] ''

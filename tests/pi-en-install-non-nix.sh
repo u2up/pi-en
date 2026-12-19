@@ -13,6 +13,25 @@ assert_file() {
   [ -f "$path" ] || { echo "missing expected file: $path" >&2; exit 1; }
 }
 
+assert_adapter_installed() {
+  local prefix="$1" adapter="$2" path
+  for path in "$prefix/bin/$adapter" "$prefix/share/pi-en/scripts/$adapter"; do
+    assert_file "$path"
+    [ -x "$path" ] || { echo "adapter path is not executable: $path" >&2; exit 1; }
+    grep -Fxq "$path" "$prefix/share/pi-en/install-manifest"
+  done
+}
+
+assert_adapter_removed() {
+  local prefix="$1" adapter="$2" path manifest="$1/share/pi-en/install-manifest"
+  for path in "$prefix/bin/$adapter" "$prefix/share/pi-en/scripts/$adapter"; do
+    if [ -e "$path" ] || [ -L "$path" ] || { [ -f "$manifest" ] && grep -Fxq "$path" "$manifest"; }; then
+      echo "stale adapter path survived: $path" >&2
+      exit 1
+    fi
+  done
+}
+
 # Local payload installs must work without remote bootstrap options or network.
 local_prefix="$workdir/local-prefix"
 mkdir -p "$local_prefix/bin"
@@ -66,6 +85,18 @@ done
   exit 1
 }
 
+assert_adapter_installed "$local_prefix" pi-en-claude
+(
+  cd "$workdir"
+  mkdir -p stub-bin
+  printf '%s\n' '#!/usr/bin/env bash' '[ "$#" = 1 ] && [ "$1" = "Inspect installation" ]' > stub-bin/claude
+  chmod +x stub-bin/claude
+  export PATH="$workdir/stub-bin:$PATH"
+  unset PI_EN_INSIDE_SANDBOX PI_EN_COORD_DIR PI_EN_COORD_ROLE
+  "$local_prefix/bin/pien" --agent claude -- 'Inspect installation'
+  "$local_prefix/bin/pi-en-claude" 'Inspect installation'
+)
+
 # Build an archive-style payload and run a detached installer copy so no local
 # payload can be discovered beside the script.
 archive_root="$workdir/archive-root/pi-en-main"
@@ -81,48 +112,48 @@ assert_file "$local_prefix/share/pi-en/install-origin"
 grep -qx 'source=archive' "$local_prefix/share/pi-en/install-origin"
 grep -qx "artifact_url=file://$archive" "$local_prefix/share/pi-en/install-origin"
 
+assert_adapter_installed "$local_prefix" pi-en-codex
+assert_adapter_installed "$local_prefix" pi-en-claude
+
+# Model a payload with Codex but without Claude Code.
+rm "$archive_root/scripts/pi-en-claude"
+pre_claude_archive="$workdir/pi-en-pre-claude.tar.gz"
+tar -czf "$pre_claude_archive" -C "$workdir/archive-root" pi-en-main
+PI_EN_INSIDE_SANDBOX=0 "$local_prefix/bin/pien" update --artifact-url "file://$pre_claude_archive"
+assert_adapter_removed "$local_prefix" pi-en-claude
+assert_adapter_installed "$local_prefix" pi-en-codex
+
 # Model a pre-Codex payload without depending on repository history.
-codex_wrapper="$local_prefix/bin/pi-en-codex"
-codex_adapter="$local_prefix/share/pi-en/scripts/pi-en-codex"
-local_manifest="$local_prefix/share/pi-en/install-manifest"
-assert_file "$codex_wrapper"
-assert_file "$codex_adapter"
-grep -Fxq "$codex_wrapper" "$local_manifest"
-grep -Fxq "$codex_adapter" "$local_manifest"
 rm "$archive_root/scripts/pi-en-codex"
 pre_codex_archive="$workdir/pi-en-pre-codex.tar.gz"
 tar -czf "$pre_codex_archive" -C "$workdir/archive-root" pi-en-main
 PI_EN_INSIDE_SANDBOX=0 "$local_prefix/bin/pien" update --artifact-url "file://$pre_codex_archive"
 "$local_prefix/bin/pien" coord status --help >/dev/null
 grep -Fxq "artifact_url=file://$pre_codex_archive" "$local_prefix/share/pi-en/install-origin"
-for path in "$codex_wrapper" "$codex_adapter"; do
-  if [ -e "$path" ] || [ -L "$path" ] || grep -Fxq "$path" "$local_manifest"; then
-    echo "stale Codex path survived downgrade: $path" >&2
-    exit 1
-  fi
-done
+assert_adapter_removed "$local_prefix" pi-en-codex
 
 # A relative --prefix can leave a dot component in the old manifest.
 (
   cd "$workdir"
   prefix="$(pwd -P)/relative-prefix"
   "$repo_root/scripts/pi-en-install-non-nix" --prefix ./relative-prefix
-  wrapper="$prefix/bin/pi-en-codex"
-  manifest="$prefix/share/pi-en/install-manifest"
-  assert_file "$wrapper"
+  for adapter in pi-en-codex pi-en-claude; do
+    assert_adapter_installed "$(pwd -P)/./relative-prefix" "$adapter"
+  done
 
   PI_EN_INSIDE_SANDBOX=0 "$prefix/bin/pien" update \
     --prefix "$prefix" --artifact-url "file://$pre_codex_archive"
-  if [ -e "$wrapper" ] || [ -L "$wrapper" ] || grep -Fq '/bin/pi-en-codex' "$manifest"; then
-    echo "managed Codex wrapper survived downgrade across equivalent prefixes" >&2
-    exit 1
-  fi
+  for adapter in pi-en-codex pi-en-claude; do
+    assert_adapter_removed "$prefix" "$adapter"
+    printf 'unmanaged %s wrapper\n' "$adapter" > "$prefix/bin/$adapter"
+  done
 
-  printf 'unmanaged Codex wrapper\n' > "$wrapper"
   PI_EN_INSIDE_SANDBOX=0 "$prefix/bin/pien" update \
     --prefix ./relative-prefix --artifact-url "file://$pre_codex_archive"
   "$prefix/bin/pi-en-uninstall"
-  grep -Fxq 'unmanaged Codex wrapper' "$wrapper"
+  for adapter in pi-en-codex pi-en-claude; do
+    grep -Fxq "unmanaged $adapter wrapper" "$prefix/bin/$adapter"
+  done
 )
 
 remote_script_dir="$workdir/remote-script"
@@ -138,6 +169,8 @@ remote_prefix="$workdir/remote-prefix"
     --artifact-url "file://$archive"
 )
 
+assert_adapter_installed "$remote_prefix" pi-en-codex
+assert_adapter_installed "$remote_prefix" pi-en-claude
 assert_file "$remote_prefix/bin/pien"
 assert_file "$remote_prefix/bin/pi-en"
 assert_file "$remote_prefix/bin/pi-en-bwrap"
@@ -259,7 +292,10 @@ grep -qx "resolved_commit=$git_release_commit" "$git_prefix/share/pi-en/install-
 # Uninstall must be driven by installed state only. Remove source/archive inputs
 # before invoking the installed wrapper.
 rm -rf "$remote_script_dir" "$archive" "$archive_root"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$remote_prefix/bin/unrelated-command"
+chmod +x "$remote_prefix/bin/unrelated-command"
 "$remote_prefix/bin/pi-en-uninstall"
+"$remote_prefix/bin/unrelated-command"
 [ ! -e "$remote_prefix/bin/pien" ] || {
   echo "pien wrapper survived uninstall" >&2
   exit 1
@@ -268,10 +304,8 @@ rm -rf "$remote_script_dir" "$archive" "$archive_root"
   echo "pi-en wrapper survived uninstall" >&2
   exit 1
 }
-[ ! -e "$remote_prefix/bin/pi-en-codex" ] || {
-  echo "pi-en-codex wrapper survived uninstall" >&2
-  exit 1
-}
+assert_adapter_removed "$remote_prefix" pi-en-codex
+assert_adapter_removed "$remote_prefix" pi-en-claude
 [ ! -e "$remote_prefix/share/pi-en/install-origin" ] || {
   echo "origin metadata survived uninstall" >&2
   exit 1
