@@ -111,11 +111,11 @@ function writeRole(root, name, options) {
 }
 
 function presetPath(root) {
-  return join(root, ".pi", "role-defaults.json");
+  return join(root, ".pi-en", "role-defaults.json");
 }
 
 function writePreset(root, preset) {
-  mkdirSync(join(root, ".pi"), { recursive: true });
+  mkdirSync(join(root, ".pi-en"), { recursive: true });
   writeFileSync(presetPath(root), JSON.stringify({ version: 1, ...preset }));
 }
 
@@ -471,6 +471,22 @@ try {
   );
   assert.equal(noPreset.state.thinkingLevel, "high");
 
+  // --- Removal does not reactivate or delete an old preset -----------------
+
+  const oldPath = join(projectA, ".pi", "role-defaults.json");
+  const oldPreset = JSON.stringify({
+    version: 1, provider: "openai", model: "preset-model", thinking: "low",
+  });
+  writeFileSync(oldPath, oldPreset);
+  const legacy = createHarness(projectA);
+  await legacy.emit("session_start", { type: "session_start", reason: "startup" });
+  await legacy.commands.get("role").handler("modeler", legacy.ctx);
+  assert.equal(legacy.state.currentModel.id, "preset-model");
+  await legacy.commands.get("role-defaults").handler("remove", legacy.ctx);
+  assert.ok(notification(legacy, /legacy file left untouched/));
+  assert.equal(readFileSync(oldPath, "utf8"), oldPreset);
+  assert.equal(legacy.state.currentModel.id, "target");
+
   // --- With no active role, commands do not change live model/thinking -----
 
   const projectB = makeProject("project-b");
@@ -586,6 +602,7 @@ try {
     thinking: "high",
     tools: ["read", "bash"],
   });
+  mkdirSync(join(projectE, ".pi-en"));
   writeFileSync(presetPath(projectE), "{ not json");
   const malformed = createHarness(projectE);
   await malformed.emit("session_start", { type: "session_start", reason: "startup" });

@@ -3,6 +3,9 @@ set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 
+# Use the fixture Git roots, not the caller's /workspace preset.
+unset PI_EN_INSIDE_SANDBOX
+
 REPO_ROOT="$repo_root" node --input-type=module <<'NODE'
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";

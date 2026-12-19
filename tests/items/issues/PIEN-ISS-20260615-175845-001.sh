@@ -220,6 +220,27 @@ if [ "$invalid_status" -eq 0 ]; then
 fi
 test_grep '--ui must be interactive, json, or none' "$invalid_out"
 
+# A saved preset must not trip the clean-project guard in a project that
+# relies on Pi-en's local Git exclude, rather than a tracked .gitignore.
+new_scenario saved-role-defaults
+git -C "$SCENARIO_PROJECT" rm -q .gitignore
+git -C "$SCENARIO_PROJECT" commit -qm 'Remove project ignore rules'
+add_issue "$SCENARIO_COORD" SERIAL-DEFAULTS-001 open false false 'Role defaults candidate'
+commit_coord "$SCENARIO_COORD"
+PROJECT_ROOT="$SCENARIO_PROJECT" node --input-type=module <<'JS'
+import { writeRoleDefaults } from "./role-manager/lib/role-defaults.mjs";
+const result = writeRoleDefaults(
+  { provider: "example", model: "model", thinking: "high" },
+  { cwd: process.env.PROJECT_ROOT, env: {} },
+);
+if (!result.ok) throw new Error(result.diagnostic);
+JS
+"$serial_script" --project-root "$SCENARIO_PROJECT" --coord-dir "$SCENARIO_COORD" \
+  --pi-en "$FAKE_PI_EN" --role-manager "$role_manager" --sleep 0 \
+  --dry-run --once >"$SCENARIO_DIR/defaults.out" 2>&1
+test_grep 'selected role=developer item=SERIAL-DEFAULTS-001' "$SCENARIO_DIR/defaults.out"
+assert_clean_git "$SCENARIO_PROJECT" 'project with a saved preset'
+
 # Tester work is preferred over reviewer and developer queues, and the dry-run
 # command shows role activation variables that pi-en-bwrap must pass through.
 new_scenario tester-priority

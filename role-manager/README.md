@@ -72,7 +72,7 @@ when no session state has been recorded. Use:
 ### Role defaults
 
 A saved role preset lives once per implementation checkout at
-`<checkout>/.pi/role-defaults.json` and stores only `version`, `provider`,
+`<checkout>/.pi-en/role-defaults.json` and stores only `version`, `provider`,
 `model`, and `thinking` (one of `off`, `minimal`, `low`, `medium`, `high`,
 `xhigh`). The checkout is the mounted project root inside Pi-en and the Git
 worktree root of the Pi context directory otherwise, so two checkouts never
@@ -98,10 +98,26 @@ provider keep working through that fallback.
   atomically, then drops any older override and uses the saved values here.
   A missing live model or unsupported thinking level reports an error instead
   of writing a partial preset.
-- `/role-defaults remove` deletes the preset and clears this session's
-  override, returning an active role to its ordinary defaults. A missing file
-  still clears the local override; a filesystem error leaves both the file and
-  the local override unchanged.
+- `/role-defaults remove` removes the preset and clears this session's
+  override, returning an active role to its ordinary defaults. A missing
+  preset still clears the override; a filesystem error leaves the preset and
+  the override unchanged. If a legacy preset exists, removal records `null`
+  in the new file so the legacy preset does not come back.
+
+The coordination setup and default serial runner exclude `/.pi-en/` from
+Git. A checkout without those excludes can add `/.pi-en/role-defaults.json`
+locally in Git's `info/exclude`. The legacy path `.pi/role-defaults.json` is
+read only when the new file is absent. To migrate an untracked legacy file,
+from the checkout root, check that the new path is unused and run:
+
+```bash
+mkdir -p .pi-en
+mv -n .pi/role-defaults.json .pi-en/role-defaults.json
+```
+
+Do not move a tracked legacy file unless you intend to change the project.
+`save` writes only to the new path; no command rewrites or deletes the legacy
+file.
 
 Commands update an active role without a new activation, prompt, or session,
 and leave the role baseline, tool selection, and cycle state alone. With no

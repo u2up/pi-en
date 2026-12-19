@@ -110,15 +110,15 @@ function writeRole(root, name, options) {
 }
 
 function writePreset(root, preset) {
-  mkdirSync(join(root, ".pi"), { recursive: true });
+  mkdirSync(join(root, ".pi-en"), { recursive: true });
   writeFileSync(
-    join(root, ".pi", "role-defaults.json"),
+    join(root, ".pi-en", "role-defaults.json"),
     JSON.stringify({ version: 1, ...preset }),
   );
 }
 
 function removePreset(root) {
-  rmSync(join(root, ".pi", "role-defaults.json"), { force: true });
+  rmSync(join(root, ".pi-en", "role-defaults.json"), { force: true });
 }
 
 function createHarness(cwd, options = {}) {
@@ -382,7 +382,8 @@ try {
     thinking: "high",
     tools: ["read", "bash"],
   });
-  writeFileSync(join(projectInvalid, ".pi", "role-defaults.json"), "{ not json");
+  mkdirSync(join(projectInvalid, ".pi-en"));
+  writeFileSync(join(projectInvalid, ".pi-en", "role-defaults.json"), "{ not json");
 
   const capturedWarnings = [];
   const originalWarn = console.warn;
@@ -477,7 +478,7 @@ try {
   assert.equal(cleared.state.thinkingLevel, "low", "role-clear restores pre-role thinking");
   assert.deepEqual(cleared.state.activeTools, ["read", "edit"], "role-clear restores tools");
   assert.ok(
-    existsSync(join(projectA, ".pi", "role-defaults.json")),
+    existsSync(join(projectA, ".pi-en", "role-defaults.json")),
     "role-clear must not delete the saved preset",
   );
 

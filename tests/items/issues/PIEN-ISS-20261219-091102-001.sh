@@ -6,6 +6,7 @@ cd "$repo_root"
 
 REPO_ROOT="$repo_root" node --input-type=module <<'NODE'
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
@@ -37,6 +38,10 @@ function makeProject(name) {
 }
 
 function defaultsPath(root) {
+  return join(root, ".pi-en", "role-defaults.json");
+}
+
+function legacyPath(root) {
   return join(root, ".pi", "role-defaults.json");
 }
 
@@ -115,13 +120,13 @@ const readB = readRoleDefaults({ cwd: projectB, env: sharedEnv });
 assert.equal(readB.status, ROLE_DEFAULTS_STATUS.MISSING);
 assert.equal(readB.diagnostic, undefined);
 assert.equal(readB.preset, undefined);
-assert.equal(existsSync(join(projectB, ".pi")), false, "read must not create files");
+assert.equal(existsSync(join(projectB, ".pi-en")), false, "read must not create files");
 
 // --- Missing, malformed, unsupported, unreadable -------------------------
 
 function projectWithDefaults(name, content) {
   const root = makeProject(name);
-  mkdirSync(join(root, ".pi"), { recursive: true });
+  mkdirSync(join(root, ".pi-en"), { recursive: true });
   writeFileSync(defaultsPath(root), content);
   return root;
 }
@@ -168,7 +173,7 @@ assert.equal(result.preset, undefined);
 const escapedDir = makeProject("escaped-dir");
 const outsideDir = join(tmp, "outside-dir");
 mkdirSync(outsideDir, { recursive: true });
-symlinkSync(outsideDir, join(escapedDir, ".pi"), "dir");
+symlinkSync(outsideDir, join(escapedDir, ".pi-en"), "dir");
 
 let escaped = writeRoleDefaults(preset, { cwd: escapedDir, env: {} });
 assert.equal(escaped.ok, false);
@@ -184,13 +189,13 @@ assert.equal(removed.ok, false);
 
 const brokenLink = makeProject("broken-link");
 const brokenTarget = join(tmp, "missing-outside");
-symlinkSync(brokenTarget, join(brokenLink, ".pi"), "dir");
+symlinkSync(brokenTarget, join(brokenLink, ".pi-en"), "dir");
 escaped = writeRoleDefaults(preset, { cwd: brokenLink, env: {} });
 assert.equal(escaped.ok, false);
 assert.equal(existsSync(brokenTarget), false);
 
 const fileLink = makeProject("file-link");
-mkdirSync(join(fileLink, ".pi"), { recursive: true });
+mkdirSync(join(fileLink, ".pi-en"), { recursive: true });
 const outsideFile = join(tmp, "outside-file.json");
 writeFileSync(outsideFile, "{}\n");
 symlinkSync(outsideFile, defaultsPath(fileLink), "file");
@@ -200,12 +205,12 @@ assert.equal(readFileSync(outsideFile, "utf8"), "{}\n");
 result = readRoleDefaults({ cwd: fileLink, env: {} });
 assert.equal(result.status, ROLE_DEFAULTS_STATUS.UNREADABLE);
 
-// A chained symlink must not escape: `.pi -> a` with `a -> <outside>`.
+// A chained symlink must not escape: `.pi-en -> a` with `a -> <outside>`.
 const chainedLink = makeProject("chained-link");
 const chainedOutside = join(tmp, "chained-outside");
 mkdirSync(chainedOutside, { recursive: true });
 symlinkSync(chainedOutside, join(chainedLink, "a"), "dir");
-symlinkSync("a", join(chainedLink, ".pi"), "dir");
+symlinkSync("a", join(chainedLink, ".pi-en"), "dir");
 
 escaped = writeRoleDefaults(preset, { cwd: chainedLink, env: {} });
 assert.equal(escaped.ok, false);
@@ -223,7 +228,7 @@ assert.equal(removed.ok, false);
 const chainedBroken = makeProject("chained-broken");
 const chainedBrokenTarget = join(tmp, "chained-broken-outside");
 symlinkSync(chainedBrokenTarget, join(chainedBroken, "a"), "dir");
-symlinkSync("a", join(chainedBroken, ".pi"), "dir");
+symlinkSync("a", join(chainedBroken, ".pi-en"), "dir");
 
 escaped = writeRoleDefaults(preset, { cwd: chainedBroken, env: {} });
 assert.equal(escaped.ok, false);
@@ -249,7 +254,7 @@ assert.deepEqual(result.preset, {
   thinking: "high",
 });
 assert.deepEqual(
-  readdirSync(join(atomic, ".pi")).filter((name) => name.endsWith(".tmp")),
+  readdirSync(join(atomic, ".pi-en")).filter((name) => name.endsWith(".tmp")),
   [],
   "atomic replacement must not leave temporary files",
 );
@@ -296,7 +301,7 @@ assert.equal(
   writeRoleDefaults({ version: 2, provider: "p", model: "m", thinking: "low" }, { cwd: validation, env: {} }).ok,
   false,
 );
-assert.equal(existsSync(join(validation, ".pi")), false);
+assert.equal(existsSync(join(validation, ".pi-en")), false);
 
 // --- Idempotent removal ---------------------------------------------------
 
@@ -317,6 +322,63 @@ assert.equal(existsSync(defaultsPath(removable)), false);
 const secondRemove = removeRoleDefaults({ cwd: removable, env: {} });
 assert.equal(secondRemove.ok, true);
 assert.equal(secondRemove.removed, false);
+
+// --- Legacy compatibility and a clean Git worktree ------------------------
+
+const migrated = makeProject("migrated");
+const git = (...args) => execFileSync("git", ["-C", migrated, ...args], { encoding: "utf8" });
+git("init", "-q", "--template=");
+mkdirSync(join(migrated, ".git", "info"), { recursive: true });
+writeFileSync(join(migrated, ".git", "info", "exclude"), "/.pi-en/\n");
+mkdirSync(join(migrated, ".pi"));
+const original = JSON.stringify({ version: 1, ...preset });
+writeFileSync(legacyPath(migrated), original);
+git("add", ".pi/role-defaults.json");
+git("-c", "user.name=Role Defaults Test", "-c", "user.email=test@example.invalid",
+  "commit", "-qm", "Keep a tracked legacy preset");
+const options = { cwd: migrated, env: {} };
+assert.equal(readRoleDefaults(options).path, legacyPath(migrated));
+assert.deepEqual(readRoleDefaults(options).preset, { version: 1, ...preset });
+assert.equal(existsSync(defaultsPath(migrated)), false);
+
+const replacement = { ...preset, thinking: "high" };
+assert.equal(writeRoleDefaults(replacement, options).ok, true);
+assert.equal(readRoleDefaults(options).path, defaultsPath(migrated));
+assert.equal(readRoleDefaults(options).preset.thinking, "high");
+assert.equal(git("status", "--porcelain"), "", "saving does not dirty the checkout");
+
+writeFileSync(defaultsPath(migrated), "{ not json");
+assert.equal(readRoleDefaults(options).status, ROLE_DEFAULTS_STATUS.MALFORMED,
+  "a malformed current file must not reactivate the old preset");
+assert.equal(writeRoleDefaults(replacement, options).ok, true);
+const failedRemove = removeRoleDefaults({ ...options, fs: {
+  renameSync: () => { throw new Error("cannot replace preset"); },
+} });
+assert.equal(failedRemove.ok, false);
+assert.equal(readRoleDefaults(options).preset.thinking, "high");
+assert.equal(removeRoleDefaults(options).removed, true);
+assert.equal(removeRoleDefaults(options).removed, false);
+assert.equal(readRoleDefaults(options).status, ROLE_DEFAULTS_STATUS.MISSING);
+assert.equal(readFileSync(legacyPath(migrated), "utf8"), original);
+assert.equal(git("status", "--porcelain"), "", "removal leaves tracked files untouched");
+assert.equal(writeRoleDefaults(replacement, options).ok, true);
+assert.equal(readRoleDefaults(options).preset.thinking, "high", "save re-enables defaults");
+
+const legacyOnly = makeProject("legacy-only");
+mkdirSync(join(legacyOnly, ".pi"));
+writeFileSync(legacyPath(legacyOnly), original);
+assert.equal(removeRoleDefaults({ cwd: legacyOnly, env: {} }).removed, true);
+assert.equal(readRoleDefaults({ cwd: legacyOnly, env: {} }).status, ROLE_DEFAULTS_STATUS.MISSING);
+assert.equal(readFileSync(legacyPath(legacyOnly), "utf8"), original);
+
+const alias = makeProject("legacy-alias");
+mkdirSync(join(alias, ".pi"));
+mkdirSync(join(alias, ".pi-en"));
+writeFileSync(legacyPath(alias), original);
+symlinkSync(legacyPath(alias), defaultsPath(alias));
+assert.equal(writeRoleDefaults(replacement, { cwd: alias, env: {} }).ok, false);
+assert.equal(removeRoleDefaults({ cwd: alias, env: {} }).ok, false);
+assert.equal(readFileSync(legacyPath(alias), "utf8"), original);
 
 // --- Sandbox nested launch shares one file --------------------------------
 

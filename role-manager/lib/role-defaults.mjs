@@ -16,7 +16,8 @@ import { THINKING_LEVELS } from "./role-schema.mjs";
 // Versioned on-disk contract for the implementation-checkout role defaults.
 export const ROLE_DEFAULTS_VERSION = 1;
 export const ROLE_DEFAULTS_FILENAME = "role-defaults.json";
-export const ROLE_DEFAULTS_RELATIVE_PATH = join(".pi", ROLE_DEFAULTS_FILENAME);
+export const ROLE_DEFAULTS_RELATIVE_PATH = join(".pi-en", ROLE_DEFAULTS_FILENAME);
+const LEGACY_RELATIVE_PATH = join(".pi", ROLE_DEFAULTS_FILENAME);
 
 // Pi-en mounts the selected project root read-write at this sandbox path.
 export const SANDBOX_PROJECT_ROOT = "/workspace";
@@ -246,26 +247,34 @@ export function validateRoleDefaultsPreset(value) {
 export function readRoleDefaults(options = {}) {
   const fs = resolveFs(options);
   const root = resolveImplementationRoot(options);
-  const lexicalPath = resolve(root, ROLE_DEFAULTS_RELATIVE_PATH);
+  const current = readRoleDefaultsAt(root, ROLE_DEFAULTS_RELATIVE_PATH, fs);
+  if (current.disabled) {
+    return { status: ROLE_DEFAULTS_STATUS.MISSING, path: current.path };
+  }
+  if (current.status !== ROLE_DEFAULTS_STATUS.MISSING) return current;
 
-  const contained = resolveContainedPath(root, ROLE_DEFAULTS_RELATIVE_PATH, fs);
+  const legacy = readRoleDefaultsAt(root, LEGACY_RELATIVE_PATH, fs);
+  return legacy.status === ROLE_DEFAULTS_STATUS.MISSING ? current : legacy;
+}
+
+function readRoleDefaultsAt(root, relativePath, fs) {
+  const contained = resolveContainedPath(root, relativePath, fs);
   if (!contained.ok) {
     return {
       status: ROLE_DEFAULTS_STATUS.UNREADABLE,
-      path: lexicalPath,
+      path: resolve(root, relativePath),
       diagnostic: contained.diagnostic,
     };
   }
 
   const path = contained.path;
-  if (!fs.existsSync(path)) {
-    return { status: ROLE_DEFAULTS_STATUS.MISSING, path };
-  }
-
   let text;
   try {
     text = fs.readFileSync(path, "utf8");
   } catch (error) {
+    if (error?.code === "ENOENT") {
+      return { status: ROLE_DEFAULTS_STATUS.MISSING, path };
+    }
     return {
       status: ROLE_DEFAULTS_STATUS.UNREADABLE,
       path,
@@ -282,6 +291,11 @@ export function readRoleDefaults(options = {}) {
       path,
       diagnostic: `could not parse role defaults JSON: ${error.message}`,
     };
+  }
+
+  // Explicitly removed in this checkout, even if a legacy file still exists.
+  if (parsed === null && relativePath === ROLE_DEFAULTS_RELATIVE_PATH) {
+    return { status: ROLE_DEFAULTS_STATUS.MISSING, path, disabled: true };
   }
 
   const validation = validateRoleDefaultsPreset(parsed);
@@ -316,9 +330,34 @@ export function writeRoleDefaults(preset, options = {}) {
     return { ok: false, path: lexicalPath, diagnostic: validation.diagnostic };
   }
 
+  const result = writeRoleDefaultsFile(root, validation.preset, fs);
+  return result.ok ? { ...result, preset: validation.preset } : result;
+}
+
+function resolveWritableRoleDefaults(root, fs) {
   const contained = resolveContainedPath(root, ROLE_DEFAULTS_RELATIVE_PATH, fs);
+  if (!contained.ok) return contained;
+
+  // Do not write through a new-path symlink to the legacy file, which may
+  // be tracked. A legacy symlink pointing at the canonical file is fine.
+  if (contained.path !== join(contained.root, ROLE_DEFAULTS_RELATIVE_PATH)) {
+    const legacy = resolveContainedPath(root, LEGACY_RELATIVE_PATH, fs);
+    if (legacy.ok && contained.path === legacy.path) {
+      return { ok: false, diagnostic: "role defaults path aliases the legacy preset" };
+    }
+  }
+
+  return contained;
+}
+
+function writeRoleDefaultsFile(root, value, fs) {
+  const contained = resolveWritableRoleDefaults(root, fs);
   if (!contained.ok) {
-    return { ok: false, path: lexicalPath, diagnostic: contained.diagnostic };
+    return {
+      ok: false,
+      path: resolve(root, ROLE_DEFAULTS_RELATIVE_PATH),
+      diagnostic: contained.diagnostic,
+    };
   }
 
   const path = contained.path;
@@ -334,18 +373,21 @@ export function writeRoleDefaults(preset, options = {}) {
     };
   }
 
-  // Re-check after creating the directory so a symlinked `.pi` cannot redirect
-  // the write outside the project.
-  const recheck = resolveContainedPath(root, ROLE_DEFAULTS_RELATIVE_PATH, fs);
-  if (!recheck.ok) {
-    return { ok: false, path, diagnostic: recheck.diagnostic };
+  // Re-check after creating the directory in case path resolution changed.
+  const recheck = resolveWritableRoleDefaults(root, fs);
+  if (!recheck.ok || recheck.path !== path) {
+    return {
+      ok: false,
+      path,
+      diagnostic: recheck.diagnostic ?? "role defaults path changed during write",
+    };
   }
 
   const tempPath = join(
     parent,
     `${ROLE_DEFAULTS_FILENAME}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`,
   );
-  const content = `${JSON.stringify(validation.preset, null, 2)}\n`;
+  const content = `${JSON.stringify(value, null, 2)}\n`;
 
   try {
     fs.writeFileSync(tempPath, content, { mode: 0o600 });
@@ -363,31 +405,39 @@ export function writeRoleDefaults(preset, options = {}) {
     };
   }
 
-  return { ok: true, path, preset: validation.preset };
+  return { ok: true, path };
 }
 
 /**
- * Remove the stored role defaults. Removing a missing file succeeds with
- * `removed: false`; other removal errors are reported with a diagnostic.
+ * Remove the stored role defaults. Leave a local opt-out if the legacy file
+ * would otherwise become active again. Never remove the legacy file.
  */
 export function removeRoleDefaults(options = {}) {
   const fs = resolveFs(options);
   const root = resolveImplementationRoot(options);
-  const lexicalPath = resolve(root, ROLE_DEFAULTS_RELATIVE_PATH);
-
-  const contained = resolveContainedPath(root, ROLE_DEFAULTS_RELATIVE_PATH, fs);
+  const contained = resolveWritableRoleDefaults(root, fs);
   if (!contained.ok) {
-    return { ok: false, path: lexicalPath, diagnostic: contained.diagnostic };
+    return {
+      ok: false,
+      path: resolve(root, ROLE_DEFAULTS_RELATIVE_PATH),
+      diagnostic: contained.diagnostic,
+    };
   }
 
   const path = contained.path;
-  if (!fs.existsSync(path)) {
-    return { ok: true, path, removed: false };
+  const legacy = resolveContainedPath(root, LEGACY_RELATIVE_PATH, fs);
+  if (!legacy.ok || (legacy.path !== path && fs.existsSync(legacy.path))) {
+    if (readRoleDefaultsAt(root, ROLE_DEFAULTS_RELATIVE_PATH, fs).disabled) {
+      return { ok: true, path, removed: false };
+    }
+    const result = writeRoleDefaultsFile(root, null, fs);
+    return result.ok ? { ...result, removed: true, legacySuppressed: true } : result;
   }
 
   try {
     fs.unlinkSync(path);
   } catch (error) {
+    if (error?.code === "ENOENT") return { ok: true, path, removed: false };
     return {
       ok: false,
       path,

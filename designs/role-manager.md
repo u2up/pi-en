@@ -163,8 +163,9 @@ Role support stores one provider/model/thinking preset for all selected roles
 in a single implementation checkout. The store is deliberately separate from
 role activation so file handling can be reviewed and reused on its own.
 
-The store lives at `<implementation-root>/.pi/role-defaults.json` and contains
-exactly one JSON object:
+The store lives at `<implementation-root>/.pi-en/role-defaults.json` under
+Pi-en's Git-ignored operational directory. An enabled preset is one JSON
+object:
 
 ```json
 {
@@ -190,11 +191,16 @@ exactly one JSON object:
 3. otherwise that context directory itself when it is outside Git.
 
 Resolution never uses `PI_EN_COORD_DIR`, the user's Pi agent directory, or
-another checkout. The store path is always derived as `.pi/role-defaults.json`
-under the resolved root. Every path component that is a symlink is resolved to
-its real location, including chained and dangling symlinks; a component whose
-real location falls outside the checkout is rejected, so reads, writes, and
-removals stay inside the project.
+another checkout. Both paths are resolved under the implementation root.
+Every symlink component is resolved to its real location, including chained
+and dangling symlinks; paths outside the checkout are rejected.
+
+The legacy `.pi/role-defaults.json` has read-only precedence below the new
+path. Only a missing new file permits fallback; malformed data and `null`
+never do. Saving writes only the new file. When a legacy file would resurface
+on removal, atomically write `null` at the new path as a local opt-out. This
+leaves a potentially tracked legacy file untouched while disabling it across
+Pi instances. Without a legacy file, removal unlinks the new file.
 
 ### API and diagnostics
 

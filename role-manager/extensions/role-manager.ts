@@ -1493,9 +1493,11 @@ export default function roleManager(pi: ExtensionAPI) {
 
     notifyInfo(
       ctx,
-      result.removed
-        ? `role-manager: removed role defaults at ${result.path}`
-        : "role-manager: no saved role defaults to remove",
+      result.legacySuppressed
+        ? `role-manager: cleared the preset at ${result.path}; legacy file left untouched`
+        : result.removed
+          ? `role-manager: removed role defaults at ${result.path}`
+          : "role-manager: no saved role defaults to remove",
     );
     return true;
   }

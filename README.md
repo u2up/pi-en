@@ -1746,7 +1746,7 @@ project repository commits keep the normal imported Git identity unless the
 user explicitly changes it.
 
 The `/role-defaults` commands manage one provider/model/thinking preset per
-implementation checkout at `<checkout>/.pi/role-defaults.json` (the mounted
+implementation checkout at `<checkout>/.pi-en/role-defaults.json` (the mounted
 `/workspace` project inside Pi-en, or the Pi context's Git worktree root
 otherwise), without editing user or agent settings. `/role-defaults` reports
 the in-memory session override, the saved preset and its path, and the winning
@@ -1762,7 +1762,14 @@ provider that is not installed warns and falls back. Commands leave the role
 baseline, tools, and cycle state alone, and never change the live model or
 thinking when no role is active.
 
-See `designs/role-manager.md` for the architecture.
+Pi-en's coordination setup ignores `/.pi-en/` locally in Git, so saving the
+preset does not dirty the checkout used by `pien roles serial`. A legacy
+`.pi/role-defaults.json` is read only when the new file is absent. If the old
+file is untracked and the new path is unused, move it once to
+`.pi-en/role-defaults.json` to avoid leaving an untracked file under `.pi/`.
+If the old file is tracked, remove it only as a deliberate project change;
+Pi-en never rewrites or removes it. See `role-manager/README.md` for details
+and `designs/role-manager.md` for the architecture.
 
 ## 11. Agent coordination helpers
 
