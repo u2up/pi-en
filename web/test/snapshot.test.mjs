@@ -339,6 +339,40 @@ test('excludes worktree changes, symlinks, gitlinks and unsupported paths', asyn
   assert.equal(f.git('rev-parse', 'HEAD'), commit);
 });
 
+test('ignores missing blobs outside supported paths in a sparse partial clone', async (t) => {
+  const f = fixture(t);
+  seed(f);
+  const skipped = [
+    'repos/alpha/archived/README.md',
+    'repos/alpha/issues/archive/ignored.yaml',
+    'repos/orphan/issues/open/ignored.yaml',
+  ];
+  for (const path of skipped) f.write(path, `Unused blob for ${path}\n`);
+  const commit = f.commit();
+  f.git('config', 'uploadpack.allowFilter', 'true');
+  const dir = join(f.dir, 'sparse checkout');
+  f.git('clone', '--quiet', '--no-local', '--filter=blob:none', '--sparse', f.dir, dir);
+  const git = (...args) => f.git('-C', dir, ...args);
+  git('sparse-checkout', 'set', 'repos/alpha/issues/open', 'repos/beta/issues/done',
+    'requirements', 'decisions', 'notes', 'todos');
+  const missing = () => git('rev-list', '--objects', '--no-object-names', '--missing=print', commit)
+    .split('\n').filter((oid) => oid.startsWith('?')).sort();
+  const expectedMissing = skipped.map((path) => `?${f.git('rev-parse', `${commit}:${path}`)}`).sort();
+  assert.deepEqual(missing(), expectedMissing);
+
+  const load = await loadSnapshot(dir);
+  assert.equal(load.commit, commit);
+  assert.equal(load.domain.project, 'snapshot-domain');
+  assert.deepEqual([...load.repos.keys()], ['alpha', 'beta']);
+  assert.equal(load.items.size, 8);
+  assert.deepEqual(load.warnings, []);
+  assert.deepEqual(rows([...load.items.values()].filter(({ type }) => type === 'note'), false),
+    coord(dir, 'list', 'notes').trim().split('\n'));
+  assert.equal(coord(dir, 'show', 'legacy-note'), readFileSync(join(dir, notePath), 'utf8'));
+  assert.deepEqual(missing(), expectedMissing);
+  assert.equal(git('status', '--porcelain'), '');
+});
+
 test('reports invalid, oversized and duplicate records without exposing their content', async (t) => {
   const f = fixture(t);
   seed(f);
@@ -580,6 +614,7 @@ set -euo pipefail
 printf '%s\t' "$@" >> "$SNAPSHOT_GIT_LOG"
 printf '\n' >> "$SNAPSHOT_GIT_LOG"
 [[ "$1 $2 $3" == '--git-dir=.git --no-replace-objects --no-optional-locks' ]]
+[[ "$GIT_NO_LAZY_FETCH" == '1' && -z "$GIT_ALLOW_PROTOCOL" ]]
 shift 3
 case "$1" in
   rev-parse)
@@ -588,11 +623,11 @@ case "$1" in
     "$SNAPSHOT_REAL_GIT" update-ref HEAD "$SNAPSHOT_NEXT" "$SNAPSHOT_OLD"
     ;;
   ls-tree)
-    [[ "$# $2 $3 $4 $5" == "11 -rlz --full-tree $SNAPSHOT_OLD --" ]]
+    [[ "$# $2 $3 $4 $5" == "11 -rz --full-tree $SNAPSHOT_OLD --" ]]
     exec "$SNAPSHOT_REAL_GIT" "$@"
     ;;
   cat-file)
-    [[ "$# $2" == '2 --batch' ]]
+    [[ "$#" == 2 && ( "$2" == '--batch-check' || "$2" == '--batch' ) ]]
     exec "$SNAPSHOT_REAL_GIT" "$@"
     ;;
   *) exit 99 ;;
@@ -618,7 +653,11 @@ esac
   assert.equal(load.domain.project, 'snapshot-domain');
   assert.equal(load.items.get('legacy-note').title, 'Legacy note');
   const calls = readFileSync(wrapperEnv.SNAPSHOT_GIT_LOG, 'utf8').trim().split('\n');
-  assert.deepEqual(calls.map((line) => line.split('\t')[3]), ['rev-parse', 'ls-tree', 'cat-file', 'cat-file']);
+  assert.deepEqual(calls.map((line) => line.split('\t').slice(3, 5)), [
+    ['rev-parse', '--verify'], ['ls-tree', '-rz'],
+    ['cat-file', '--batch-check'], ['cat-file', '--batch'],
+    ['cat-file', '--batch-check'], ['cat-file', '--batch'],
+  ]);
   const reloaded = await loadSnapshot(f.dir);
   assert.equal(reloaded.commit, next);
   assert.equal(reloaded.domain.project, 'next-domain');

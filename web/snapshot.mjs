@@ -52,27 +52,39 @@ function treeEntries(tree) {
     if (!line) continue;
     const tab = line.indexOf('\t');
     const path = line.slice(tab + 1);
-    const [mode, type, oid, size] = line.slice(0, tab).trim().split(/ +/);
+    const [mode, type, oid] = line.slice(0, tab).split(' ');
     if (!['100644', '100755'].includes(mode) || type !== 'blob' || path.includes('\ufffd')) continue;
-    if (!oidPattern.test(oid) || !/^\d+$/.test(size)) throw new Error('Invalid coordination Git tree entry');
-    entries.push({ path, oid, size: Number(size) });
+    if (!oidPattern.test(oid)) throw new Error('Invalid coordination Git tree entry');
+    entries.push({ path, oid });
   }
   return entries;
 }
 
+const blobRequests = (entries) => entries.map(({ oid }) => `${oid}\n`).join('');
+
 async function readRecords(git, entries, warnings, consume) {
   if (entries.length > recordCount) throw new Error('Coordination snapshot exceeds the record count limit');
-  const readable = entries.filter(({ path, size }) => {
-    if (size <= recordBytes) return true;
-    warnings.push({ path, reason: 'Record exceeds 256 KiB' });
-    return false;
-  });
+  if (!entries.length) return;
+  // Only inspect sizes for entries selected by the caller. A partial clone
+  // need not have any of the blobs outside the supported paths.
+  const metadataLineBytes = 64 + ' blob '.length + 20 + 1; // OID, uint64 size, newline.
+  const metadata = await git(['cat-file', '--batch-check'], entries.length * metadataLineBytes, blobRequests(entries));
+  const lines = metadata.toString('ascii').split('\n');
+  if (lines.pop() !== '' || lines.length !== entries.length) throw new Error('Invalid coordination Git blob metadata');
+  const readable = [];
+  for (const [i, entry] of entries.entries()) {
+    const match = /^([a-f0-9]+) blob ([0-9]+)$/.exec(lines[i]);
+    if (match?.[1] !== entry.oid) throw new Error('Invalid coordination Git blob metadata');
+    const size = Number(match[2]);
+    if (size <= recordBytes) readable.push({ ...entry, size });
+    else warnings.push({ path: entry.path, reason: 'Record exceeds 256 KiB' });
+  }
   if (!readable.length) return;
   const expectedBytes = readable.reduce((sum, { oid, size }) => sum + size + oid.length + String(size).length + 8, 0);
   if (expectedBytes > batchBytes) {
     throw new Error('Coordination snapshot exceeds the record batch limit');
   }
-  const output = await git(['cat-file', '--batch'], expectedBytes, readable.map(({ oid }) => `${oid}\n`).join(''));
+  const output = await git(['cat-file', '--batch'], expectedBytes, blobRequests(readable));
   let offset = 0;
   for (const entry of readable) {
     const { path, oid, size } = entry;
@@ -349,7 +361,7 @@ export async function loadSnapshot(coordDir) {
   const repos = new Map();
   const items = new Map();
   let domain = null;
-  const tree = await git(['ls-tree', '-rlz', '--full-tree', commit, '--', ...roots], 8 * 1024 * 1024);
+  const tree = await git(['ls-tree', '-rz', '--full-tree', commit, '--', ...roots], 8 * 1024 * 1024);
   const entries = treeEntries(tree);
   await readRecords(git, entries.filter(({ path }) => manifestKind(path)), warnings, ({ path }, bytes) => {
     const data = parseRecord(bytes, { markdown: true });
