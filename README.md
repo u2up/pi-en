@@ -2104,28 +2104,33 @@ identity.
 
 #### Refreshing coordination tooling
 
-An external coordination-enabled project needs more than `pien update` after
-Pi-en changes. `pien update` refreshes only the Pi-en tool (the CLI and the
-coordination lint scanner); it does not update installed rule templates,
-coordination content, or vendored `scripts/`. Refresh the whole surface from
-the implementation checkout that owns the domain:
+`pien update` refreshes only the Pi-en tool (the CLI and the coordination
+lint scanner). It does not update rules already copied into the coordination
+clone, pull coordination content, or update vendored `scripts/`. From the root
+of the implementation checkout whose item tests you want to check:
 
-1. Update the Pi-en tool for the context that launches the project. Inside
-   `mkPiShell`, `pien update` requires `PI_EN_NIX_SHELL=1` and only refreshes
-   the consuming project's `pi-en` flake input lock; a consuming Nix project
-   can run `nix flake update pi-en`; outside Nix, `pien update` updates the
-   installed prefix.
+1. Update the Pi-en tool from the outer terminal or project devshell.
+   `pien update` is blocked inside the Bubblewrap sandbox. The Nix-store
+   `pien` shadows a prefix install inside a devshell, so update the
+   installation the project actually launches.
+   - Inside `mkPiShell`, `pien update` requires `PI_EN_NIX_SHELL=1`. With no
+     arguments it only refreshes the `pi-en` flake input lock; `--url` or `--ref`
+     can also change `flake.nix`. You can run `nix flake update pi-en` instead
+     to refresh the lock. After either Nix update, exit any old devshell and
+     start a fresh project devshell before continuing so `PATH` picks up the
+     updated tools.
+   - Outside Nix, `pien update` updates the installed prefix. For Git installs
+     it reuses the recorded ref, so a pinned tag or `COMMIT@BRANCH` will not
+     advance to a newer `main`. Specify a newer `--ref` (and `--url` if changing
+     the source).
 2. `pien coord pull` to fetch current coordination content.
 3. `pien coord rules upgrade --preview`, then apply or selectively merge.
-4. `pien coord lint` to validate coordination state and item-test linkage.
+4. If you vendor coordination helpers under `scripts/`, refresh them from the
+   selected Pi-en release or revision before linting. With Node.js on `PATH`,
+   run `pien coord lint --project-root .` to check coordination state and
+   item-test linkage. Add `--repo-id ID` if lint cannot infer the owning repo.
 
-`pien update` alone is insufficient for coordination linting: outside Nix it
-reuses the recorded install ref, so a pinned tag or `COMMIT@BRANCH` does not
-advance to a newer `main`; it is blocked inside the Bubblewrap sandbox; rule
-templates and vendored `scripts/` are untouched; `pien coord lint` requires
-Node.js on `PATH`; and the Nix-store `pien` shadows a prefix install inside a
-devshell, so update the installation the project actually launches. See the
-[coordination sync protocol][coord-refresh] for the canonical flow.
+See the [coordination sync protocol][coord-refresh] for the canonical flow.
 
 [coord-refresh]: pi-skill-templates/agent-coordination/SYNC_PROTOCOL.md#refreshing-an-external-project
 

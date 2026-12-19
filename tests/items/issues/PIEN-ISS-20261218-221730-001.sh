@@ -15,37 +15,8 @@ test_file_exists "$readme"
 # the same anchor so the two surfaces cannot silently diverge.
 test_grep '^### Refreshing an external project$' "$protocol"
 test_grep '^#### Refreshing coordination tooling$' "$readme"
-test_grep 'pi-skill-templates/agent-coordination/SYNC_PROTOCOL.md#refreshing-an-external-project' \
-  "$readme"
 
-# Match across wrapped lines so the 72/80-column reflow does not matter.
-assert_contains_phrase() {
-  local phrase path normalized
-  phrase="$1"
-  path="$2"
-  normalized="$(tr '\n' ' ' <"$path" | tr -s ' ')"
-  printf '%s\n' "$normalized" | grep -Fq -- "$phrase" \
-    || test_fail "expected $path to contain phrase: $phrase"
-}
-
-# The tool-only limitation and the caveats must be stated on both surfaces.
-shared_phrases=(
-  '`pien update` refreshes only the Pi-en tool (the CLI and the coordination lint scanner)'
-  'PI_EN_NIX_SHELL=1'
-  'nix flake update pi-en'
-  'COMMIT@BRANCH'
-  'Bubblewrap sandbox'
-  'Node.js on `PATH`'
-  'vendored `scripts/`'
-  'Nix-store `pien` shadows'
-)
-for surface in "$protocol" "$readme"; do
-  for phrase in "${shared_phrases[@]}"; do
-    assert_contains_phrase "$phrase" "$surface"
-  done
-done
-
-# The ordered refresh sequence must appear in the same order in each surface.
+# Only inspect the walkthroughs, not unrelated occurrences elsewhere.
 extract_section() {
   local file heading out marks
   file="$1"
@@ -69,8 +40,9 @@ assert_ordered() {
   shift
   prev=0
   for step in "$@"; do
-    line="$(grep -n -F -- "$step" "$file" | head -n1 | cut -d: -f1)"
-    [ -n "$line" ] || test_fail "expected $file to contain refresh step: $step"
+    line="$(grep -n -m1 -E -- "$step" "$file")" \
+      || test_fail "expected $file to contain refresh step: $step"
+    line="${line%%:*}"
     [ "$line" -gt "$prev" ] || test_fail "refresh step out of order in $file: $step"
     prev="$line"
   done
@@ -84,12 +56,40 @@ extract_section "$protocol" '### Refreshing an external project' \
 extract_section "$readme" '#### Refreshing coordination tooling' \
   "$tmp/readme-section"
 
+test_grep 'pi-skill-templates/agent-coordination/SYNC_PROTOCOL\.md#refreshing-an-external-project' \
+  "$tmp/readme-section"
+
+shared_phrases=(
+  '`pien update` refreshes only the Pi-en tool (the CLI and the coordination lint scanner)'
+  'does not update rules already copied into the coordination clone, pull coordination content, or update vendored `scripts/`'
+  'With no arguments it only refreshes'
+  '`--url` or `--ref` can also change `flake.nix`'
+  'COMMIT@BRANCH'
+  'Bubblewrap sandbox'
+  'Node.js on `PATH`'
+  'Nix-store `pien` shadows'
+  'apply or selectively merge'
+  '--repo-id ID'
+)
+
 for section in "$tmp/protocol-section" "$tmp/readme-section"; do
-  test_file_exists "$section"
+  # Match prose across wrapped lines without looking outside the subsection.
+  normalized="$(tr '\n' ' ' <"$section" | tr -s ' ')"
+  for phrase in "${shared_phrases[@]}"; do
+    [[ "$normalized" == *"$phrase"* ]] \
+      || test_fail "expected $section to contain phrase: $phrase"
+  done
+
   assert_ordered "$section" \
+    '^1\. Update the Pi-en tool' \
+    '`pien update` requires `PI_EN_NIX_SHELL=1`' \
+    '`nix flake update pi-en`' \
+    'start a fresh project devshell' \
+    'Outside Nix, `pien update` updates the installed prefix' \
     'pien coord pull' \
     'pien coord rules upgrade --preview' \
-    'pien coord lint'
+    'selected Pi-en release or revision before linting' \
+    '^[[:space:]]*pien coord lint --project-root \.$|`pien coord lint --project-root \.`'
 done
 
 printf 'PIEN-ISS-20261218-221730-001 passed\n'
