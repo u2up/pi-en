@@ -141,6 +141,51 @@ bundled defaults, run `pien coord rules upgrade`. Apply requires a clean
 worktree and commits the changes in the coordination repository. No CI vendor
 dependency is involved.
 
+### Refreshing an external project
+
+An external coordination-enabled project needs more than `pien update` after
+Pi-en changes. `pien update` refreshes only the Pi-en tool (the CLI and the
+coordination lint scanner); it does not update installed rule templates,
+coordination content, or vendored `scripts/`. Run this ordered sequence from
+the implementation checkout that owns the coordination domain:
+
+1. Update the Pi-en tool with the updater for the context that launches the
+   project:
+   - inside `mkPiShell`, `pien update` requires `PI_EN_NIX_SHELL=1` and only
+     refreshes the consuming project's `pi-en` flake input lock;
+   - a consuming Nix project can run `nix flake update pi-en` instead;
+   - outside Nix, `pien update` updates the installed prefix and reuses the
+     recorded install origin metadata unless source options are passed.
+2. Fetch current coordination content:
+
+   ```bash
+   pien coord pull
+   ```
+
+3. Preview the installed rule templates, then apply or merge them:
+
+   ```bash
+   pien coord rules upgrade --preview
+   ```
+
+4. Validate coordination state and item-test linkage:
+
+   ```bash
+   pien coord lint
+   ```
+
+`pien update` alone is insufficient for coordination linting:
+
+- outside Nix it reuses the recorded install ref, so a pinned tag or
+  `COMMIT@BRANCH` does not advance to a newer `main` unless replacement
+  `--url` and `--ref` options are passed;
+- it is blocked inside the Bubblewrap sandbox, so run it from the outer
+  terminal or an `mkPiShell` devshell;
+- installed rule templates and vendored `scripts/` are left untouched;
+- `pien coord lint` requires Node.js on `PATH`;
+- the Nix-store `pien` shadows a prefix install inside a devshell, so update
+  the installation the project actually launches.
+
 ## Conflict handling
 
 Git conflicts are the locking mechanism. If two agents claim, mark done,

@@ -2102,6 +2102,33 @@ coordination-repository `git commit`; normal project repository commits keep the
 user's imported Git identity unless the user explicitly opts in to another
 identity.
 
+#### Refreshing coordination tooling
+
+An external coordination-enabled project needs more than `pien update` after
+Pi-en changes. `pien update` refreshes only the Pi-en tool (the CLI and the
+coordination lint scanner); it does not update installed rule templates,
+coordination content, or vendored `scripts/`. Refresh the whole surface from
+the implementation checkout that owns the domain:
+
+1. Update the Pi-en tool for the context that launches the project. Inside
+   `mkPiShell`, `pien update` requires `PI_EN_NIX_SHELL=1` and only refreshes
+   the consuming project's `pi-en` flake input lock; a consuming Nix project
+   can run `nix flake update pi-en`; outside Nix, `pien update` updates the
+   installed prefix.
+2. `pien coord pull` to fetch current coordination content.
+3. `pien coord rules upgrade --preview`, then apply or selectively merge.
+4. `pien coord lint` to validate coordination state and item-test linkage.
+
+`pien update` alone is insufficient for coordination linting: outside Nix it
+reuses the recorded install ref, so a pinned tag or `COMMIT@BRANCH` does not
+advance to a newer `main`; it is blocked inside the Bubblewrap sandbox; rule
+templates and vendored `scripts/` are untouched; `pien coord lint` requires
+Node.js on `PATH`; and the Nix-store `pien` shadows a prefix install inside a
+devshell, so update the installation the project actually launches. See the
+[coordination sync protocol][coord-refresh] for the canonical flow.
+
+[coord-refresh]: pi-skill-templates/agent-coordination/SYNC_PROTOCOL.md#refreshing-an-external-project
+
 #### Updating installed rules
 
 Start by reviewing the read-only preview:
