@@ -610,20 +610,55 @@ function validateTest(file, byId, byStem) {
   if (file !== expected) fail(`${file} must live at ${expected}`);
 }
 
+function readChunk(fd, buffer) {
+  let length = 0;
+  while (length < buffer.length) {
+    const count = fs.readSync(fd, buffer, length, buffer.length - length, null);
+    if (!count) break;
+    length += count;
+  }
+  return length;
+}
+
+function scriptsDiffer(vendored, installed) {
+  const statOptions = { bigint: true, throwIfNoEntry: false };
+  const vendoredStat = fs.statSync(vendored, statOptions);
+  if (!vendoredStat?.isFile()) return false;
+  const installedStat = fs.statSync(installed, statOptions);
+  if (!installedStat?.isFile()) return false;
+  if (vendoredStat.size !== installedStat.size) return true;
+
+  // Compare equal-sized copies without allocating memory proportional to size.
+  const leftChunk = Buffer.alloc(64 * 1024);
+  const rightChunk = Buffer.alloc(leftChunk.length);
+  let left, right;
+  try {
+    left = fs.openSync(vendored, 'r');
+    right = fs.openSync(installed, 'r');
+    for (;;) {
+      const n = readChunk(left, leftChunk);
+      const m = readChunk(right, rightChunk);
+      if (n !== m || !leftChunk.subarray(0, n).equals(rightChunk.subarray(0, m))) return true;
+      if (n < leftChunk.length) return false;
+    }
+  } finally {
+    if (right !== undefined) fs.closeSync(right);
+    if (left !== undefined) fs.closeSync(left);
+  }
+}
+
 function checkVendoredScripts() {
   if (!activeScripts) return;
   const report = process.env.PI_EN_COORD_LINT_VENDORED_SCRIPTS === 'fail' ? fail : warn;
   const scripts = `${projectRoot}/scripts`;
-  const names = entries(scripts).map(entry => entry.name.toString('latin1'))
+  // Probe known helper names even when the project directory is not listable.
+  const names = entries(activeScripts).map(entry => entry.name.toString('latin1'))
     .filter(name => name.startsWith('pi-en-coord-')).sort();
   for (const name of names) {
-    const vendored = `${scripts}/${name}`;
-    const installed = `${activeScripts}/${name}`;
-    if (!isFile(vendored) || !isFile(installed)) continue;
     try {
-      if (fs.readFileSync(bytes(vendored)).equals(fs.readFileSync(bytes(installed)))) continue;
+      if (!scriptsDiffer(bytes(`${scripts}/${name}`), bytes(`${activeScripts}/${name}`))) continue;
     } catch {
-      // Without two readable copies there is no reliable comparison.
+      // An inaccessible path or read error prevents a reliable comparison.
       continue;
     }
     report(`vendored scripts/${name} differs from active Pi-en scripts in ${activeScripts}`);

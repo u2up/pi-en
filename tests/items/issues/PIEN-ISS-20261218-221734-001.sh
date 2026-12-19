@@ -45,7 +45,8 @@ assert_quiet() {
 
 assert_drift() {
   local level="$1" reference="$2" name
-  for name in "$coverage" "$library"; do
+  shift 2
+  for name in "$@"; do
     grep -Fx "pi-en-coord-lint: $level: vendored scripts/$name differs from active Pi-en scripts in $reference" \
       "$tmp/err" >/dev/null
   done
@@ -70,17 +71,54 @@ chmod +x "$project/scripts/$coverage"
 chmod -x "$project/scripts/$library"
 printf '\n# Local change.\n' >>"$project/scripts/$library"
 run_lint "$project" 0 "${installed[@]}"
-assert_drift WARN "$active_scripts"
+assert_drift WARN "$active_scripts" "$coverage" "$library"
 grep -Fx 'pi-en-coord-lint: ok (1 item(s), 2 warning(s))' "$tmp/out" >/dev/null
 [ -f "$COVERAGE_MARKER" ]
 
 PI_EN_COORD_LINT_VENDORED_SCRIPTS=fail run_lint "$project" 1 "${installed[@]}"
-assert_drift FAIL "$active_scripts"
+assert_drift FAIL "$active_scripts" "$coverage" "$library"
 grep -Fx 'pi-en-coord-lint: 2 failure(s), 0 warning(s), 1 item(s) checked' "$tmp/err" >/dev/null
+
+# A named helper can still run when scripts/ can be searched but not listed.
+(
+  trap 'chmod u+r "$project/scripts"' EXIT
+  chmod 311 "$project/scripts"
+  if [[ -r "$project/scripts" ]]; then
+    printf 'skipping non-listable scripts test: directory read cannot be denied\n' >&2
+    exit 0
+  fi
+  rm "$COVERAGE_MARKER"
+  PI_EN_COORD_LINT_VENDORED_SCRIPTS=fail run_lint "$project" 1 "${installed[@]}"
+  assert_drift FAIL "$active_scripts" "$coverage" "$library"
+  grep -Fx 'pi-en-coord-lint: 2 failure(s), 0 warning(s), 1 item(s) checked' "$tmp/err" >/dev/null
+  [ -f "$COVERAGE_MARKER" ]
+)
+
+# Sparse files larger than Node's whole-file read limit need no bulk I/O:
+# a size mismatch is conclusive, and equal lengths can differ in a later chunk.
+large_project="$tmp/large-project"
+large_helper=pi-en-coord-large-fixture
+mkdir -p "$large_project/scripts"
+cp "$active_scripts/$library" "$active_scripts/$large_helper"
+truncate -s 2147483648 "$large_project/scripts/$large_helper"
+run_lint "$large_project" 0 "${installed[@]}"
+assert_drift WARN "$active_scripts" "$large_helper"
+grep -Fx 'pi-en-coord-lint: ok (1 item(s), 1 warning(s))' "$tmp/out" >/dev/null
+PI_EN_COORD_LINT_VENDORED_SCRIPTS=fail run_lint "$large_project" 1 "${installed[@]}"
+assert_drift FAIL "$active_scripts" "$large_helper"
+grep -Fx 'pi-en-coord-lint: 1 failure(s), 0 warning(s), 1 item(s) checked' "$tmp/err" >/dev/null
+
+# Both files now start with zeros; put the only difference at byte 131072.
+rm "$active_scripts/$large_helper"
+truncate -s 2147483648 "$active_scripts/$large_helper"
+printf x | dd of="$large_project/scripts/$large_helper" bs=65536 seek=2 conv=notrunc 2>/dev/null
+PI_EN_COORD_LINT_VENDORED_SCRIPTS=fail run_lint "$large_project" 1 "${installed[@]}"
+assert_drift FAIL "$active_scripts" "$large_helper"
+grep -Fx 'pi-en-coord-lint: 1 failure(s), 0 warning(s), 1 item(s) checked' "$tmp/err" >/dev/null
 
 # A source checkout is also a reference when that's what runs lint.
 run_lint "$project" 0 "$repo_root/scripts/pi-en-coord-lint"
-assert_drift WARN "$repo_root/scripts"
+assert_drift WARN "$repo_root/scripts" "$coverage" "$library"
 
 # Running with the same script directory (including an alias) isn't drift.
 mkdir "$tmp/alias"
