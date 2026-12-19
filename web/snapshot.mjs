@@ -15,10 +15,13 @@ const itemTypeCodes = {
   issue: 'ISS', 'functional-requirement': 'FRQ', 'quality-requirement': 'QRQ',
   'constraint-requirement': 'CRQ', todo: 'TODO', decision: 'DEC', note: 'NOTE',
 };
-const idPattern = /^[a-z0-9][a-z0-9._-]*$/i;
+const historyIdPattern = /^[a-z0-9][a-z0-9._-]*$/i;
 const generatedIdPattern = /^[A-Z0-9]+-([A-Z0-9]{1,4})-[0-9]{8}-[0-9]{6}-[0-9]{3}$/;
 const repoPattern = /^[a-z][a-z0-9._-]*[a-z0-9]$/;
 const oidPattern = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
+// The coordination ref writer requires exactly 40 hex digits, even when
+// the coordination checkout itself uses 64-digit Git object IDs.
+const implementationCommitPattern = /^[a-f0-9]{40}$/i;
 const recordBytes = 256 * 1024;
 const batchBytes = 32 * 1024 * 1024;
 const recordCount = 10_000;
@@ -98,7 +101,11 @@ function requireRecord(condition, reason) {
 
 const isString = (value) => typeof value === 'string';
 const nonempty = (value) => isString(value) && value.trim().length > 0;
-const isId = (value) => isString(value) && idPattern.test(value);
+const isHistoryId = (value) => isString(value) && historyIdPattern.test(value);
+// Explicit import IDs need not be slugs. Keep them as single, printable
+// filename segments; generated IDs are checked separately in makeItem.
+const isItemId = (value) => nonempty(value) && value === value.trim() && value !== '.' && value !== '..' &&
+  !/[\/\\\p{Cc}\p{Cs}\p{Zl}\p{Zp}]/u.test(value);
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 
 const mapField = (map, key) => isMap(map) ? map.get(key, true) : undefined;
@@ -246,12 +253,12 @@ function validateHistory(item, requiresHistory) {
     if (item[key] == null) continue;
     requireRecord(Array.isArray(item[key]), 'Invalid event or message history');
     for (const entry of item[key]) {
-      requireRecord(isObject(entry) && isId(entry.id) && !ids.has(entry.id), 'Invalid or duplicate history ID');
+      requireRecord(isObject(entry) && isHistoryId(entry.id) && !ids.has(entry.id), 'Invalid or duplicate history ID');
       ids.add(entry.id);
       if (key === 'messages') {
-        requireRecord(isString(entry.body) && (entry.event == null || isId(entry.event)), 'Invalid history message');
+        requireRecord(isString(entry.body) && (entry.event == null || isHistoryId(entry.event)), 'Invalid history message');
       } else {
-        requireRecord(nonempty(entry.type) && (entry.message == null || isId(entry.message)) &&
+        requireRecord(nonempty(entry.type) && (entry.message == null || isHistoryId(entry.message)) &&
           (entry.at == null || isString(entry.at)), 'Invalid history event');
         if (entry.actor != null) {
           requireRecord(isObject(entry.actor) && nonempty(entry.actor.id) &&
@@ -259,13 +266,14 @@ function validateHistory(item, requiresHistory) {
         }
         if (entry.implementation_refs != null) {
           requireRecord(Array.isArray(entry.implementation_refs) && entry.implementation_refs.every((ref) =>
-            isObject(ref) && [ref.repo, ref.branch, ref.commit].every(nonempty)), 'Invalid implementation references');
+            isObject(ref) && nonempty(ref.repo) && nonempty(ref.branch) &&
+            isString(ref.commit) && implementationCommitPattern.test(ref.commit)), 'Invalid implementation references');
         }
       }
     }
   }
   requireRecord(item.current == null || (isObject(item.current) &&
-    [item.current.event, item.current.message].every((ref) => ref == null || isId(ref))), 'Invalid current history links');
+    [item.current.event, item.current.message].every((ref) => ref == null || isHistoryId(ref))), 'Invalid current history links');
   const resolves = (ref, key) => ref == null || historyIds[key].has(ref);
   requireRecord(resolves(item.current?.event, 'events') && resolves(item.current?.message, 'messages'),
     'Unresolved current history link');
@@ -297,7 +305,7 @@ function makeItem(data, id, path, { stem, repoId, types, states }) {
   requireRecord(!generated || code === itemTypeCodes[type], 'Item ID type code does not match its type');
   requireRecord(data.status == null || nonempty(data.status), 'Invalid item status');
   requireRecord(['title', 'owner', 'category'].every((key) => data[key] == null || isString(data[key])), 'Invalid item text metadata');
-  requireRecord(data.related == null || (Array.isArray(data.related) && data.related.every(isId)), 'Invalid related item IDs');
+  requireRecord(data.related == null || (Array.isArray(data.related) && data.related.every(isItemId)), 'Invalid related item IDs');
   if (type === 'todo' || type.endsWith('-requirement')) {
     // parseRecord also supplies the body of legacy Markdown items.
     requireRecord(nonempty(data.body), 'Requirement or TODO must have a nonempty body');
@@ -372,7 +380,7 @@ export async function loadSnapshot(coordDir) {
   await readRecords(git, candidates, warnings, ({ path, location }, bytes) => {
     const data = parseRecord(bytes, { markdown: path.endsWith('.md'), issue: Boolean(location.states) });
     const id = data.id ?? (data.schema == null ? location.stem : undefined);
-    requireRecord(isId(id), 'Missing or invalid item ID');
+    requireRecord(isItemId(id), 'Missing or invalid item ID');
     if (seen.has(id)) {
       items.delete(id);
       const firstPath = seen.get(id);

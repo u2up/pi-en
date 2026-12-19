@@ -17,7 +17,7 @@ const actor = { id: 'dev', role: 'developer' };
 const refs = [
   { repo: 'beta', branch: '2026', commit: 'a'.repeat(40) },
   { repo: 'beta', branch: '0007', commit: '0'.repeat(39) + '7' },
-  { repo: 'beta', branch: 'true', commit: 'b'.repeat(40) },
+  { repo: 'beta', branch: 'true', commit: 'Bb'.repeat(20) },
   { repo: 'beta', branch: 'null', commit: 'c'.repeat(40) },
 ];
 
@@ -199,6 +199,49 @@ test('preserves writer-emitted null repo and actor identifiers without changing 
   }
 });
 
+test('preserves explicit import IDs and related links in CLI-visible records', async (t) => {
+  const f = fixture(t);
+  seed(f);
+  const id = 'legacy:handoff';
+  const path = coord(f.dir, 'new', '--type', 'todo', '--agent-id', 'dev', '--role', 'developer',
+    '--id', id, 'Imported handoff').trim();
+  assert.equal(path, `todos/${id}.yaml`);
+  const related = [id, 'legacy:unresolved'];
+  f.write(alphaIssue, issue('alpha-issue', 'Claimed issue', 'claimed') +
+    `owner: dev\nrelated: ${JSON.stringify(related)}\n`);
+  f.commit();
+
+  const loaded = await loadSnapshot(f.dir);
+  const todos = [...loaded.items.values()].filter(({ type }) => type === 'todo');
+  assert.deepEqual(rows(todos, false), coord(f.dir, 'list', 'todos').trim().split('\n').sort());
+  assert.equal(loaded.items.get(id).path, path);
+  assert.equal(coord(f.dir, 'show', '--path', id).trim(), path);
+  assert.equal(coord(f.dir, 'show', id), readFileSync(join(f.dir, path), 'utf8'));
+  assert.deepEqual(loaded.items.get('alpha-issue').related, related);
+  assert.deepEqual(loaded.warnings, []);
+});
+
+test('rejects import IDs and related links that are not single printable segments', async (t) => {
+  const f = fixture(t);
+  seed(f);
+  const invalidIds = ['../nested', '..', 'nested\\name', 'with\nnewline', ' padded '];
+  const warnings = invalidIds.flatMap((id, i) => {
+    const itemPath = `notes/invalid-import-${i}.yaml`;
+    const linkPath = `notes/invalid-link-${i}.yaml`;
+    f.write(itemPath, `id: ${JSON.stringify(id)}\ntype: note\n`);
+    f.write(linkPath, `id: link-${i}\ntype: note\nrelated: ${JSON.stringify([id])}\n`);
+    return [
+      { path: itemPath, reason: 'Missing or invalid item ID' },
+      { path: linkPath, reason: 'Invalid related item IDs' },
+    ];
+  });
+  f.commit();
+
+  const loaded = await loadSnapshot(f.dir);
+  assert.deepEqual(loaded.warnings, warnings.sort((a, b) => a.path.localeCompare(b.path)));
+  assert.equal(loaded.items.size, 8);
+});
+
 test('validates issue flags before YAML can normalize their spellings', async (t) => {
   const f = fixture(t);
   seed(f);
@@ -230,21 +273,29 @@ test('validates issue flags before YAML can normalize their spellings', async (t
   assert.equal(load.items.size, 9);
 });
 
-test('rejects missing implementation ref names and null commit IDs', async (t) => {
+test('rejects missing implementation ref names and commits that are not full 40-digit hex hashes', async (t) => {
   const f = fixture(t);
   seed(f);
   const hash = refs[0].commit;
-  const invalid = [['', hash], [' ~', hash], [' main', 'null']];
+  const invalid = [
+    ['', hash], [' ~', hash], [' main', 'null'], [' main', 'main'],
+    [' main', hash.slice(0, 7)], [' main', 'z'.repeat(40)], [' main', 'a'.repeat(64)],
+  ];
   const expected = invalid.map(([branch, commit], i) => {
-    const id = `missing-ref-${i + 1}`;
+    const id = `SNAP-ISS-20261219-130007-00${i + 1}`;
     const path = `repos/beta/issues/done/${id}.yaml`;
-    f.write(path, issue(id, 'Issue with invalid ref', 'done') + `events:
+    f.write(path, issue(id, 'Issue with invalid ref', 'done') + `testable: yes
+current: { event: evt-1, message: msg-1 }
+events:
   - id: evt-1
     type: done
+    message: msg-1
     implementation_refs:
       - repo: beta
         branch:${branch}
         commit: ${commit}
+messages:
+  - { id: msg-1, event: evt-1, body: Done. }
 `);
     return { path, reason: 'Invalid implementation references' };
   });
