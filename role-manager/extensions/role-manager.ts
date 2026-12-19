@@ -13,7 +13,11 @@ import {
   resolveActiveRoleName,
   resolveActiveRoleState,
 } from "../lib/role-loader.mjs";
-import { formatRoleWarning } from "../lib/role-schema.mjs";
+import {
+  ROLE_DEFAULTS_STATUS,
+  readRoleDefaults,
+} from "../lib/role-defaults.mjs";
+import { THINKING_LEVELS, formatRoleWarning } from "../lib/role-schema.mjs";
 import { formatRoleSkillsPrompt, resolveRoleSkills } from "../lib/role-skills.mjs";
 
 const extensionDir = dirname(fileURLToPath(import.meta.url));
@@ -75,6 +79,24 @@ interface RuntimeSettingsSnapshot {
   model?: string;
   thinkingLevel?: string;
   tools?: string[];
+}
+
+// A session-scoped model/thinking override. The next issue wires this to slash
+// commands; the runtime path already accepts it so both share one resolver.
+interface RoleRuntimeOverride {
+  provider?: string;
+  model?: string;
+  thinking?: string;
+  source?: string;
+}
+
+// One provider/model/thinking source in precedence order: session override,
+// saved role preset, then the selected role's declared frontmatter.
+interface RoleRuntimeCandidate {
+  source: string;
+  provider?: string;
+  model?: string;
+  thinking?: string;
 }
 
 interface ParsedRoleCycleArgs {
@@ -180,6 +202,21 @@ function normalizeStringArray(value: unknown) {
 
   const text = normalizeText(value);
   return text ? [text] : [];
+}
+
+function normalizeRuntimeOverride(value: unknown): RoleRuntimeOverride | undefined {
+  if (!value || typeof value !== "object") return undefined;
+
+  const data = value as Record<string, unknown>;
+  const override: RoleRuntimeOverride = {
+    provider: normalizeText(data.provider),
+    model: normalizeText(data.model),
+    thinking: normalizeText(data.thinking),
+    source: normalizeText(data.source),
+  };
+
+  if (!override.provider && !override.model && !override.thinking) return undefined;
+  return override;
 }
 
 function normalizeRoleCycleState(value: unknown): RoleCycleState | undefined {
@@ -769,9 +806,12 @@ export default function roleManager(pi: ExtensionAPI) {
     return items.length > 0 ? items : null;
   }
 
-  function resolveRoleModel(role: { name?: string; provider?: string; model?: string }, ctx: ExtensionContext) {
-    const provider = normalizeText(role.provider);
-    const modelId = normalizeText(role.model);
+  function resolveCandidateModel(
+    candidate: { source: string; provider?: string; model?: string },
+    ctx: ExtensionContext,
+  ) {
+    const provider = normalizeText(candidate.provider);
+    const modelId = normalizeText(candidate.model);
 
     if (!provider && !modelId) {
       return { model: undefined, warning: undefined };
@@ -780,7 +820,7 @@ export default function roleManager(pi: ExtensionAPI) {
     if (provider && !modelId) {
       return {
         model: undefined,
-        warning: `role-manager: role ${role.name ?? JSON.stringify(provider)} specifies provider without model`,
+        warning: `role-manager: ${candidate.source} specifies provider without model`,
       };
     }
 
@@ -790,19 +830,19 @@ export default function roleManager(pi: ExtensionAPI) {
         model,
         warning: model
           ? undefined
-          : `role-manager: model not found for role setting: ${provider}/${modelId}`,
+          : `role-manager: model not found for ${candidate.source} setting: ${provider}/${modelId}`,
       };
     }
 
     const allModels = ctx.modelRegistry.getAll();
-    const exactMatches = allModels.filter((candidate) => candidate.id === modelId);
+    const exactMatches = allModels.filter((entry) => entry.id === modelId);
     if (exactMatches.length === 1) {
       return { model: exactMatches[0], warning: undefined };
     }
     if (exactMatches.length > 1) {
       return {
         model: undefined,
-        warning: `role-manager: role model ${JSON.stringify(modelId)} is ambiguous; add provider`,
+        warning: `role-manager: ${candidate.source} model ${JSON.stringify(modelId)} is ambiguous; add provider`,
       };
     }
 
@@ -815,13 +855,13 @@ export default function roleManager(pi: ExtensionAPI) {
         model,
         warning: model
           ? undefined
-          : `role-manager: model not found for role setting: ${modelId}`,
+          : `role-manager: model not found for ${candidate.source} setting: ${modelId}`,
       };
     }
 
     return {
       model: undefined,
-      warning: `role-manager: model not found for role setting: ${modelId}`,
+      warning: `role-manager: model not found for ${candidate.source} setting: ${modelId}`,
     };
   }
 
@@ -839,20 +879,136 @@ export default function roleManager(pi: ExtensionAPI) {
     return true;
   }
 
-  async function applyRoleRuntimeSettings(role: any, ctx: ExtensionContext) {
-    if (role.thinking && pi.getThinkingLevel() !== role.thinking) {
-      pi.setThinkingLevel(role.thinking);
+  function roleDefaultsDiagnostic(diagnostic: string) {
+    return diagnostic.startsWith("role-manager:")
+      ? diagnostic
+      : `role-manager: ${diagnostic}`;
+  }
+
+  function readRolePresetForContext(
+    ctx: ExtensionContext,
+    warnings: string[],
+  ): { provider?: string; model?: string; thinking?: string } | undefined {
+    try {
+      const result = readRoleDefaults({ cwd: ctx.cwd });
+      if (result.status === ROLE_DEFAULTS_STATUS.OK) {
+        return result.preset;
+      }
+      if (result.status !== ROLE_DEFAULTS_STATUS.MISSING && result.diagnostic) {
+        warnings.push(roleDefaultsDiagnostic(result.diagnostic));
+      }
+    } catch (error) {
+      warnings.push(
+        `role-manager: could not read role defaults: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
+    return undefined;
+  }
+
+  function resolveRuntimeCandidates(
+    role: { name?: string; provider?: string; model?: string; thinking?: string },
+    preset: { provider?: string; model?: string; thinking?: string } | undefined,
+    override: RoleRuntimeOverride | undefined,
+  ): RoleRuntimeCandidate[] {
+    const candidates: RoleRuntimeCandidate[] = [];
+
+    if (
+      override &&
+      (normalizeText(override.provider) ||
+        normalizeText(override.model) ||
+        normalizeText(override.thinking))
+    ) {
+      candidates.push({
+        source: normalizeText(override.source) ?? "session override",
+        provider: override.provider,
+        model: override.model,
+        thinking: override.thinking,
+      });
     }
 
-    if (Array.isArray(role.tools) && role.tools.length > 0) {
+    if (preset) {
+      candidates.push({
+        source: "saved role preset",
+        provider: preset.provider,
+        model: preset.model,
+        thinking: preset.thinking,
+      });
+    }
+
+    candidates.push({
+      source: `role ${role.name ?? "unknown"}`,
+      provider: role.provider,
+      model: role.model,
+      thinking: role.thinking,
+    });
+
+    return candidates;
+  }
+
+  function candidateHasModel(candidate: RoleRuntimeCandidate) {
+    return Boolean(normalizeText(candidate.provider) || normalizeText(candidate.model));
+  }
+
+  async function applyBaselineModel(
+    baseline: RuntimeSettingsSnapshot | undefined,
+    ctx: ExtensionContext,
+    warnings: string[],
+  ) {
+    if (!baseline?.provider || !baseline?.model) return;
+
+    const model = ctx.modelRegistry.find(baseline.provider, baseline.model);
+    if (!model) {
+      warnings.push(
+        `role-manager: previous model not found: ${baseline.provider}/${baseline.model}`,
+      );
+      return;
+    }
+
+    if (sameModel(ctx.model, model)) return;
+
+    const success = await pi.setModel(model);
+    if (!success) {
+      warnings.push(
+        `role-manager: no API key for previous model ${baseline.provider}/${baseline.model}`,
+      );
+    }
+  }
+
+  function applyBaselineThinking(
+    baseline: RuntimeSettingsSnapshot | undefined,
+    ctx: ExtensionContext,
+  ) {
+    if (!baseline?.thinkingLevel) return;
+    if (pi.getThinkingLevel() !== baseline.thinkingLevel) {
+      pi.setThinkingLevel(baseline.thinkingLevel as any);
+    }
+  }
+
+  // Shared runtime path for explicit role selection, cycle/new, session
+  // restore, and environment-selected roles. `baseline` is the pre-role
+  // snapshot; it is never captured from an already overridden model.
+  async function applyRoleRuntimeSettings(
+    role: any,
+    ctx: ExtensionContext,
+    baseline: RuntimeSettingsSnapshot | undefined,
+    options: { override?: RoleRuntimeOverride; includeTools?: boolean } = {},
+  ) {
+    const warnings: string[] = [];
+
+    if (
+      options.includeTools !== false &&
+      Array.isArray(role.tools) &&
+      role.tools.length > 0
+    ) {
       const requestedTools = uniqueToolNames(role.tools);
       const allToolNames = new Set(pi.getAllTools().map((tool) => tool.name));
       const validTools = requestedTools.filter((tool) => allToolNames.has(tool));
       const invalidTools = requestedTools.filter((tool) => !allToolNames.has(tool));
 
       if (invalidTools.length > 0) {
-        notifyWarning(
-          ctx,
+        warnings.push(
           `role-manager: role ${role.name} requested unknown tools: ${invalidTools.join(", ")}`,
         );
       }
@@ -862,18 +1018,73 @@ export default function roleManager(pi: ExtensionAPI) {
       }
     }
 
-    const modelResolution = resolveRoleModel(role, ctx);
-    if (modelResolution.warning) {
-      notifyWarning(ctx, modelResolution.warning);
-    }
-    if (modelResolution.model && !sameModel(ctx.model, modelResolution.model)) {
-      const success = await pi.setModel(modelResolution.model);
-      if (!success) {
-        notifyWarning(
-          ctx,
-          `role-manager: no API key for role model ${modelResolution.model.provider}/${modelResolution.model.id}`,
-        );
+    const preset = readRolePresetForContext(ctx, warnings);
+    const candidates = resolveRuntimeCandidates(role, preset, options.override);
+
+    // Resolve provider/model as a pair and select the model before applying
+    // thinking. A candidate whose model could not be selected must not leak
+    // its thinking onto a different model, so its index is marked failed and
+    // the next candidate's thinking is used instead.
+    let selectedModelIndex = -1;
+    const failedModelIndexes = new Set<number>();
+    for (let index = 0; index < candidates.length; index += 1) {
+      const candidate = candidates[index];
+      if (!candidateHasModel(candidate)) continue;
+
+      const resolution = resolveCandidateModel(candidate, ctx);
+      if (resolution.warning) warnings.push(resolution.warning);
+      if (!resolution.model) {
+        failedModelIndexes.add(index);
+        continue;
       }
+
+      if (sameModel(ctx.model, resolution.model)) {
+        selectedModelIndex = index;
+        break;
+      }
+
+      const success = await pi.setModel(resolution.model);
+      if (success) {
+        selectedModelIndex = index;
+        break;
+      }
+
+      failedModelIndexes.add(index);
+      warnings.push(
+        `role-manager: could not select ${candidate.source} model ${resolution.model.provider}/${resolution.model.id}; falling back`,
+      );
+    }
+
+    if (selectedModelIndex < 0) {
+      await applyBaselineModel(baseline, ctx, warnings);
+    }
+
+    let thinking: string | undefined;
+    for (let index = 0; index < candidates.length; index += 1) {
+      const candidate = candidates[index];
+      const candidateThinking = normalizeText(candidate.thinking);
+      if (!candidateThinking) continue;
+      if (!THINKING_LEVELS.includes(candidateThinking)) {
+        warnings.push(
+          `role-manager: ignoring invalid ${candidate.source} thinking level ${JSON.stringify(candidateThinking)}`,
+        );
+        continue;
+      }
+      if (failedModelIndexes.has(index)) continue;
+      thinking = candidateThinking;
+      break;
+    }
+
+    if (thinking) {
+      if (pi.getThinkingLevel() !== thinking) {
+        pi.setThinkingLevel(thinking as any);
+      }
+    } else {
+      applyBaselineThinking(baseline, ctx);
+    }
+
+    for (const warning of warnings) {
+      notifyWarning(ctx, warning);
     }
   }
 
@@ -1031,9 +1242,35 @@ export default function roleManager(pi: ExtensionAPI) {
       ...extraState,
     });
     setActiveCoordRole(role);
-    await applyRoleRuntimeSettings(role, ctx);
+    await applyRoleRuntimeSettings(role, ctx, previousSettings, {
+      override: normalizeRuntimeOverride(extraState.runtimeOverride),
+    });
     updateRoleUIForCurrentState(ctx, extraState.roleCycle);
     notifyInfo(ctx, `role-manager: activated role ${role.name}`);
+    return true;
+  }
+
+  // Reapply only the active role's model/thinking from the current on-disk
+  // preset and session override. The next issue's slash commands call this
+  // path to refresh settings without selecting a role, touching tools, the
+  // session baseline, or cycle state.
+  async function reapplyActiveRoleRuntime(ctx: ExtensionContext) {
+    const state = currentRoleState(ctx);
+    if (!state.roleName) return false;
+
+    const role = findRole(roleRegistry, state.roleName);
+    if (!role) return false;
+
+    const data = latestRoleManagerStateData(ctx);
+    await applyRoleRuntimeSettings(
+      role,
+      ctx,
+      state.previousSettings ?? activeRoleOriginalSettings,
+      {
+        override: normalizeRuntimeOverride(data?.runtimeOverride),
+        includeTools: false,
+      },
+    );
     return true;
   }
 
@@ -1067,11 +1304,25 @@ export default function roleManager(pi: ExtensionAPI) {
     }
 
     const role = findRole(roleRegistry, state.roleName);
-    activeRoleOriginalSettings = state.previousSettings ?? snapshotRuntimeSettings(ctx);
+    const baseline = state.previousSettings ?? snapshotRuntimeSettings(ctx);
+    activeRoleOriginalSettings = baseline;
     if (role) {
       setActiveCoordRole(role);
-      await applyRoleRuntimeSettings(role, ctx);
-      if (state.source === "env") {
+      const envSelected = state.source === "env";
+      if (envSelected) {
+        // Persist the pre-role baseline before applying any saved preset so a
+        // later reload or resume does not capture an overridden model as the
+        // baseline.
+        persistRoleState(role.name, baseline, {
+          activatedAt: new Date().toISOString(),
+          envSelected: true,
+        });
+      }
+      const data = latestRoleManagerStateData(ctx);
+      await applyRoleRuntimeSettings(role, ctx, baseline, {
+        override: normalizeRuntimeOverride(data?.runtimeOverride),
+      });
+      if (envSelected || data?.envSelected === true) {
         ensureRoleCycleDoneToolActive(ctx);
       }
     } else {

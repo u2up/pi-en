@@ -212,8 +212,43 @@ removals stay inside the project.
   `removed: false`; other removal errors return `ok: false` with a
   diagnostic.
 
-Role activation and slash commands consume these functions in later work; this
-section only defines the file and function contract.
+Role activation consumes these functions as described in the next section.
+
+## Role defaults activation and fallback
+
+The same runtime path applies the store whenever an active role is (re)applied:
+explicit `/role` selection, `/role-cycle`, `/role-new`, session restore, and
+environment-selected serial workers. An instance with no active role never
+applies the preset.
+
+For each active role, provider/model/thinking are resolved from these sources
+in precedence order:
+
+1. a session override supplied to the resolver;
+2. the saved preset for the implementation checkout;
+3. the selected role's frontmatter;
+4. the pre-role Pi model and thinking.
+
+Provider and model are resolved as a pair through Pi's installed model
+registry, and the model is selected before thinking is applied. A candidate
+that is malformed, missing from the registry, or rejected by Pi warns and
+falls back to the next candidate without applying that candidate's thinking to
+a different model. When no candidate declares a setting, the pre-role value is
+restored.
+
+The pre-role baseline is captured before any preset or override is applied and
+is persisted with the role state, including for environment-selected roles.
+Reloading or resuming therefore reads the current on-disk preset and, if a
+previously applied preset no longer applies, falls back to the selected role's
+declared values while restoring the pre-role value for settings the role does
+not declare. An already-overridden model is never captured as the baseline.
+`/role-clear` restores the pre-role model, thinking, and tools and leaves the
+saved preset untouched.
+
+The runtime resolver is shared so future commands can reapply only the active
+role's model and thinking from the current preset and session override. The
+`reapplyActiveRoleRuntime` helper exposes that path; it does not select a new
+role and does not touch tools, the session baseline, or role-cycle state.
 
 ## Commands
 
