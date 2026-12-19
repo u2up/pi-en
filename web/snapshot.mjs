@@ -1,0 +1,285 @@
+import { execFile } from 'node:child_process';
+import { isAlias, isMap, parseDocument, visit } from 'yaml';
+
+const roots = ['PROJECT.md', 'repos', 'requirements', 'decisions', 'notes', 'todos'];
+const catalogTypes = new Map([
+  ['requirements', ['functional-requirement', 'quality-requirement', 'constraint-requirement']],
+  ['decisions', ['decision']], ['notes', ['note']], ['todos', ['todo']],
+]);
+const issueDirectories = new Map([
+  ['open', ['open', 'claimed']], ['blocked', ['blocked']],
+  ['done', ['done']], ['closed', ['closed']],
+]);
+const idPattern = /^[a-z0-9][a-z0-9._-]*$/i;
+const repoPattern = /^[a-z][a-z0-9._-]*[a-z0-9]$/;
+const oidPattern = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
+const recordBytes = 256 * 1024;
+const batchBytes = 32 * 1024 * 1024;
+const recordCount = 10_000;
+
+function gitReader(cwd) {
+  const env = { ...process.env, GIT_NO_LAZY_FETCH: '1', GIT_ALLOW_PROTOCOL: '' };
+  // Use this checkout even when the caller exports repository overrides.
+  for (const key of ['GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES']) {
+    delete env[key];
+  }
+  return (args, maxBuffer, input) => new Promise((resolve, reject) => {
+    const child = execFile('git', ['--git-dir=.git', '--no-replace-objects', '--no-optional-locks', ...args], {
+      cwd, env, maxBuffer, encoding: 'buffer', timeout: 30_000,
+    }, (error, stdout) => {
+      if (error) reject(new Error(`Unable to read coordination snapshot with git ${args[0]}`));
+      else resolve(stdout);
+    });
+    // Git may exit early on a failed read; the callback and batch framing
+    // below check the actual result rather than relying on stdin completion.
+    child.stdin.on('error', () => {});
+    child.stdin.end(input);
+  });
+}
+
+function treeEntries(tree) {
+  const entries = [];
+  for (const line of tree.toString('utf8').split('\0')) {
+    if (!line) continue;
+    const tab = line.indexOf('\t');
+    const path = line.slice(tab + 1);
+    const [mode, type, oid, size] = line.slice(0, tab).trim().split(/ +/);
+    if (!['100644', '100755'].includes(mode) || type !== 'blob' || path.includes('\ufffd')) continue;
+    if (!oidPattern.test(oid) || !/^\d+$/.test(size)) throw new Error('Invalid coordination Git tree entry');
+    entries.push({ path, oid, size: Number(size) });
+  }
+  return entries;
+}
+
+async function readRecords(git, entries, warnings, consume) {
+  if (entries.length > recordCount) throw new Error('Coordination snapshot exceeds the record count limit');
+  const readable = entries.filter(({ path, size }) => {
+    if (size <= recordBytes) return true;
+    warnings.push({ path, reason: 'Record exceeds 256 KiB' });
+    return false;
+  });
+  if (!readable.length) return;
+  const expectedBytes = readable.reduce((sum, { oid, size }) => sum + size + oid.length + String(size).length + 8, 0);
+  if (expectedBytes > batchBytes) {
+    throw new Error('Coordination snapshot exceeds the record batch limit');
+  }
+  const output = await git(['cat-file', '--batch'], expectedBytes, readable.map(({ oid }) => `${oid}\n`).join(''));
+  let offset = 0;
+  for (const entry of readable) {
+    const { path, oid, size } = entry;
+    const header = `${oid} blob ${size}\n`;
+    const start = offset + header.length;
+    const end = start + size;
+    if (output.toString('ascii', offset, start) !== header || output[end] !== 10) {
+      throw new Error('Invalid coordination Git blob response');
+    }
+    offset = end + 1;
+    try {
+      consume(entry, output.subarray(start, end));
+    } catch (error) {
+      if (!(error instanceof InvalidRecord)) throw error;
+      warnings.push({ path, reason: error.message });
+    }
+  }
+  if (offset !== output.length) throw new Error('Invalid coordination Git blob response');
+}
+
+class InvalidRecord extends Error {}
+
+function requireRecord(condition, reason) {
+  if (!condition) throw new InvalidRecord(reason);
+}
+
+const isString = (value) => typeof value === 'string';
+const nonempty = (value) => isString(value) && value.trim().length > 0;
+const isId = (value) => isString(value) && idPattern.test(value);
+const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+
+function parseRecord(bytes, markdown) {
+  let text;
+  try {
+    text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    throw new InvalidRecord('Record is not UTF-8');
+  }
+  let yaml = text;
+  let body;
+  if (markdown) {
+    const frontmatter = /^---\r?\n([\s\S]*?)^---\r?$(?:\n|$)/m.exec(text);
+    requireRecord(frontmatter?.index === 0, 'Missing Markdown frontmatter');
+    yaml = frontmatter[1];
+    body = text.slice(frontmatter[0].length);
+  }
+  let data;
+  try {
+    const doc = parseDocument(yaml, { schema: 'core', stringKeys: true, prettyErrors: false });
+    requireRecord(isMap(doc.contents) && !doc.errors.length && !doc.warnings.length, 'Invalid or ambiguous YAML mapping');
+    visit(doc, (_key, node, parents) => {
+      requireRecord(parents.length <= 40, 'YAML nesting is too deep');
+      requireRecord(!isAlias(node) && !node?.tag, 'YAML aliases and explicit tags are not supported');
+      if (node?.key) {
+        requireRecord(!['__proto__', 'constructor', 'prototype', '<<'].includes(node.key.value), 'Unsupported YAML mapping key');
+      }
+    });
+    data = doc.toJS({ maxAliasCount: 0 });
+  } catch (error) {
+    if (error instanceof InvalidRecord) throw error;
+    throw new InvalidRecord('Invalid or excessively nested YAML');
+  }
+  if (body !== undefined) data.body ??= body;
+  requireRecord(data.body == null || isString(data.body), 'Invalid record body');
+  return data;
+}
+
+function manifestKind(path) {
+  if (path === 'PROJECT.md') return 'domain';
+  const [root, repoId = '', file, ...rest] = path.split('/');
+  if (root === 'repos' && repoPattern.test(repoId) && !repoId.includes('..') && file === 'REPO.md' && !rest.length) {
+    return 'repo';
+  }
+}
+
+function itemLocation(path, repos) {
+  const parts = path.split('/');
+  const file = parts.at(-1);
+  const stem = /^(.+)\.(ya?ml|md)$/.exec(file)?.[1];
+  if (!stem) return;
+  const [root, repoId, issues, state] = parts;
+  if (parts.length === 2 && catalogTypes.has(root)) return { stem, repoId: null, types: catalogTypes.get(root) };
+  if (parts.length === 5 && root === 'repos' && repos.has(repoId) && issues === 'issues' && issueDirectories.has(state)) {
+    return { stem, repoId, types: ['issue'], states: issueDirectories.get(state) };
+  }
+}
+
+function canonicalType(type) {
+  if (!isString(type)) return;
+  const key = type.toLowerCase();
+  const requirement = /^(functional|quality|constraint)(?:s|[-_](?:req|requirement)s?)?$/.exec(key)?.[1];
+  if (requirement) return `${requirement}-requirement`;
+  const aliases = { issues: 'issue', todos: 'todo', notes: 'note', decisions: 'decision', dec: 'decision',
+    qualities: 'quality-requirement', frq: 'functional-requirement', frqs: 'functional-requirement',
+    qrq: 'quality-requirement', qrqs: 'quality-requirement', crq: 'constraint-requirement', crqs: 'constraint-requirement' };
+  return Object.hasOwn(aliases, key) ? aliases[key] : key;
+}
+
+function issueFlag(value) {
+  if (value == null) return false;
+  requireRecord(['string', 'boolean', 'number'].includes(typeof value), 'Invalid issue flag');
+  const flag = String(value).toLowerCase();
+  if (['true', 'yes', '1'].includes(flag)) return true;
+  requireRecord(['false', 'no', '0'].includes(flag), 'Invalid issue flag');
+  return false;
+}
+
+function validateHistory(item) {
+  for (const key of ['events', 'messages']) {
+    if (item[key] == null) continue;
+    requireRecord(Array.isArray(item[key]), 'Invalid event or message history');
+    const ids = new Set();
+    for (const entry of item[key]) {
+      requireRecord(isObject(entry) && isId(entry.id) && !ids.has(entry.id), 'Invalid or duplicate history ID');
+      ids.add(entry.id);
+      if (key === 'messages') {
+        requireRecord(isString(entry.body) && (entry.event == null || isId(entry.event)), 'Invalid history message');
+      } else {
+        requireRecord(nonempty(entry.type) && (entry.message == null || isId(entry.message)) &&
+          (entry.at == null || isString(entry.at)), 'Invalid history event');
+        if (entry.actor != null) {
+          requireRecord(isObject(entry.actor) && nonempty(entry.actor.id) &&
+            (entry.actor.role == null || isString(entry.actor.role)), 'Invalid history actor');
+        }
+        if (entry.implementation_refs != null) {
+          requireRecord(Array.isArray(entry.implementation_refs) && entry.implementation_refs.every((ref) =>
+            isObject(ref) && [ref.repo, ref.branch, ref.commit].every(nonempty)), 'Invalid implementation references');
+        }
+      }
+    }
+  }
+  requireRecord(item.current == null || (isObject(item.current) &&
+    [item.current.event, item.current.message].every((ref) => ref == null || isId(ref))), 'Invalid current history links');
+}
+
+function makeItem(data, id, path, { repoId, types, states }) {
+  const type = canonicalType(data.type);
+  requireRecord(types.includes(type), 'Item type does not match its catalog');
+  requireRecord(data.status == null || nonempty(data.status), 'Invalid item status');
+  requireRecord(['title', 'owner', 'category'].every((key) => data[key] == null || isString(data[key])), 'Invalid item text metadata');
+  requireRecord(data.related == null || (Array.isArray(data.related) && data.related.every(isId)), 'Invalid related item IDs');
+  validateHistory(data);
+  const status = data.status ?? 'unknown';
+  const item = { ...data, id, type, status, repoId, path };
+  item.title = data.title || /^# (.+)$/m.exec(data.body ?? '')?.[1] || '(untitled)';
+  if (states) {
+    requireRecord(states.includes(status.toLowerCase()), 'Issue status does not match its directory');
+    for (const key of ['reviewed', 'verified', 'verification_blocked']) item[key] = issueFlag(data[key]);
+  }
+  return item;
+}
+
+/**
+ * Read one committed coordination checkout, without syncing or consulting its
+ * worktree. `domain` and the values in `repos` (by repo ID) and `items` (by
+ * item ID) are parsed metadata, not trusted HTML. Issues are scoped to repos
+ * with valid manifests; catalogs are direct children of the domain roots.
+ * An absent/invalid PROJECT.md yields a null domain. Warnings contain paths
+ * and fixed reasons, not YAML.
+ */
+export async function loadSnapshot(coordDir) {
+  if (!nonempty(coordDir)) throw new Error('A coordination checkout directory is required');
+  const git = gitReader(coordDir);
+  let commit;
+  try {
+    commit = (await git(['rev-parse', '--verify', 'HEAD^{commit}'], 1024)).toString('ascii').trim();
+    if (!oidPattern.test(commit)) throw new Error('Invalid commit ID');
+  } catch {
+    throw new Error('Coordination checkout has no readable HEAD commit');
+  }
+
+  const warnings = [];
+  const repos = new Map();
+  const items = new Map();
+  let domain = null;
+  const tree = await git(['ls-tree', '-rlz', '--full-tree', commit, '--', ...roots], 8 * 1024 * 1024);
+  const entries = treeEntries(tree);
+  await readRecords(git, entries.filter(({ path }) => manifestKind(path)), warnings, ({ path }, bytes) => {
+    const data = parseRecord(bytes, true);
+    requireRecord(data.item_key == null || nonempty(data.item_key), 'Invalid manifest item key');
+    if (path === 'PROJECT.md') {
+      requireRecord(nonempty(data.project), 'Missing or invalid domain project');
+      domain = data;
+    } else {
+      const repoId = path.split('/')[1];
+      requireRecord(data.repo_id === repoId, 'Repository ID does not match its manifest path');
+      requireRecord(data.status == null || nonempty(data.status), 'Invalid repository status');
+      for (const key of ['aliases', 'remotes', 'domain_generated_files']) {
+        const value = data[key];
+        requireRecord(value == null || (Array.isArray(value) && value.every(nonempty)), 'Invalid repository manifest list');
+      }
+      repos.set(repoId, { ...data, status: data.status ?? 'active' });
+    }
+  });
+  if (!domain && !warnings.some(({ path }) => path === 'PROJECT.md')) {
+    warnings.push({ path: 'PROJECT.md', reason: 'Missing domain manifest' });
+  }
+
+  const candidates = entries.flatMap((entry) => {
+    const location = itemLocation(entry.path, repos);
+    return location ? [{ ...entry, location }] : [];
+  });
+  const seen = new Map();
+  await readRecords(git, candidates, warnings, ({ path, location }, bytes) => {
+    const data = parseRecord(bytes, path.endsWith('.md'));
+    const id = data.id ?? (data.schema == null ? location.stem : undefined);
+    requireRecord(isId(id), 'Missing or invalid item ID');
+    if (seen.has(id)) {
+      items.delete(id);
+      const firstPath = seen.get(id);
+      if (firstPath) warnings.push({ path: firstPath, reason: 'Duplicate item ID' });
+      seen.set(id, null);
+      throw new InvalidRecord('Duplicate item ID');
+    }
+    seen.set(id, path);
+    items.set(id, makeItem(data, id, path, location));
+  });
+  return { commit, domain, repos, items, warnings };
+}

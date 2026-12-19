@@ -1,0 +1,292 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { loadSnapshot } from '../snapshot.mjs';
+
+const scripts = fileURLToPath(new URL('../../scripts/', import.meta.url));
+const realGit = execFileSync('bash', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+const alphaIssue = 'repos/alpha/issues/open/alpha-issue.yaml';
+const betaIssue = 'repos/beta/issues/done/beta-issue.yaml';
+const notePath = 'notes/legacy-note.md';
+const actor = { id: 'dev', role: 'developer' };
+const ref = { repo: 'beta', branch: 'main', commit: 'a'.repeat(40) };
+
+function fixture(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'pien snapshot ; '));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const git = (...args) => execFileSync(realGit, args, { cwd: dir, encoding: 'utf8' }).trim();
+  git('init', '-q');
+  git('config', 'user.name', 'Snapshot Fixture');
+  git('config', 'user.email', 'snapshot@example.invalid');
+  git('config', 'core.hooksPath', '/dev/null');
+  git('config', 'commit.gpgsign', 'false');
+  const write = (path, contents, options) => {
+    mkdirSync(dirname(join(dir, path)), { recursive: true });
+    writeFileSync(join(dir, path), contents, options);
+  };
+  const commit = (afterAdd) => {
+    git('add', '--all');
+    afterAdd?.();
+    git('commit', '-qm', 'Commit snapshot fixture');
+    return git('rev-parse', 'HEAD');
+  };
+  return { dir, git, write, commit };
+}
+
+function issue(id, title, status) {
+  return `schema: coordination-item/v1\nid: ${id}\ntype: issue\nstatus: ${status}\ntitle: '${title}'\n`;
+}
+
+function seed({ write }) {
+  write('PROJECT.md', '---\nproject: snapshot-domain\nitem_key: SNAP\n---\n# Snapshot domain\n');
+  write('repos/alpha/REPO.md', '---\nrepo_id: alpha\nstatus: active\naliases: [old-alpha]\n---\n# Alpha repo\n');
+  write('repos/beta/REPO.md', '---\nrepo_id: beta\nstatus: retired\n---\n# Beta repo\n');
+  write(alphaIssue, issue('alpha-issue', 'Claimed issue', 'claimed') + 'owner: dev\n');
+  write(betaIssue, issue('beta-issue', 'Done issue', 'done') + `owner: dev
+reviewed: yes
+verified: 0
+verification_blocked: true
+related: [alpha-issue, legacy-note, missing-item]
+current: { event: evt-2, message: msg-2 }
+events:
+  - id: evt-1
+    type: opened
+    message: msg-1
+  - id: evt-2
+    type: done
+    at: 2026-12-19T13:00:00Z
+    actor: { id: dev, role: developer }
+    message: msg-2
+    implementation_refs:
+      - repo: beta
+        branch: main
+        commit: ${ref.commit}
+messages:
+  - id: msg-1
+    event: evt-1
+    body: Opened.
+  - id: msg-2
+    event: evt-2
+    body: |-
+      Done with **evidence**.
+`);
+  for (const [id, type] of [['frq', 'functional_reqs'], ['qrq', 'quality-requirement'], ['crq', 'constraint-requirement']]) {
+    write(`requirements/${id}.yml`, `id: ${id}\ntype: ${type}\nstatus: active\ntitle: ${id} title\nbody: Fixture body.\n`);
+  }
+  write('decisions/decision.yaml', 'id: decision\ntype: decision\nstatus: accepted\ntitle: Decision title\n', { mode: 0o755 });
+  write(notePath, '---\ntype: note\nstatus: active\n---\n# Legacy note\n\nMarkdown body: café.\n');
+  write('todos/todo.yaml', 'id: todo\ntype: todo\nstatus: open\ntitle: TODO title\nbody: TODO body.\n');
+}
+
+function coord(dir, command, ...args) {
+  const env = { ...process.env, PATH: `${scripts}:${process.env.PATH}`, LC_ALL: 'C' };
+  delete env.PI_EN_COORD_LIB;
+  return execFileSync(join(scripts, 'pien'), ['coord', command, '--coord-dir', dir, ...args], { cwd: dir, env, encoding: 'utf8' });
+}
+
+function rows(items, issueRows) {
+  return items.map(({ repoId, id, status, title, reviewed, verified }) => {
+    const columns = [id, status, title];
+    if (issueRows) {
+      columns.unshift(repoId);
+      if (status === 'done') columns[3] += ` (reviewed:${reviewed}, verified:${verified})`;
+    }
+    return columns.join('\t');
+  }).sort();
+}
+
+test('loads the committed two-repo registry and agrees with CLI list and show', async (t) => {
+  const f = fixture(t);
+  seed(f);
+  const commit = f.commit();
+  const load = await loadSnapshot(f.dir);
+  assert.equal(load.commit, commit);
+  assert.equal(load.domain.project, 'snapshot-domain');
+  assert.deepEqual([...load.repos.keys()], ['alpha', 'beta']);
+  assert.deepEqual(load.repos.get('alpha').aliases, ['old-alpha']);
+  assert.equal(load.repos.get('beta').status, 'retired');
+  assert.deepEqual(load.warnings, []);
+  assert.equal(load.items.size, 8);
+  for (const [kind, types] of [
+    ['issues', ['issue']], ['todos', ['todo']], ['decisions', ['decision']], ['notes', ['note']],
+    ['requirements', ['functional-requirement', 'quality-requirement', 'constraint-requirement']],
+  ]) {
+    const isIssue = kind === 'issues';
+    const items = [...load.items.values()].filter(({ type }) => types.includes(type));
+    const listed = coord(f.dir, 'list', kind, ...(isIssue ? ['--all-repos'] : [])).trim().split('\n').sort();
+    assert.deepEqual(rows(items, isIssue), listed);
+    for (const item of items) {
+      assert.equal(coord(f.dir, 'show', '--path', item.id).trim(), item.path);
+      assert.equal(coord(f.dir, 'show', item.id), readFileSync(join(f.dir, item.path), 'utf8'));
+    }
+  }
+  const alpha = load.items.get('alpha-issue');
+  assert.equal(alpha.status, 'claimed');
+  assert.equal(alpha.owner, 'dev');
+  assert.equal(alpha.verification_blocked, false);
+  const beta = load.items.get('beta-issue');
+  assert.equal(beta.status, 'done');
+  assert.equal(beta.reviewed, true);
+  assert.equal(beta.verified, false);
+  assert.equal(beta.verification_blocked, true);
+  assert.deepEqual(beta.related, ['alpha-issue', 'legacy-note', 'missing-item']);
+  assert.deepEqual(beta.current, { event: 'evt-2', message: 'msg-2' });
+  assert.deepEqual(beta.events.map(({ id }) => id), ['evt-1', 'evt-2']);
+  assert.equal(beta.events[1].at, '2026-12-19T13:00:00Z');
+  assert.deepEqual(beta.events[1].actor, actor);
+  assert.deepEqual(beta.events[1].implementation_refs, [ref]);
+  assert.equal(beta.events[1].message, beta.messages[1].id);
+  assert.equal(beta.events[1].id, beta.messages[1].event);
+  assert.equal(beta.messages[1].body, 'Done with **evidence**.');
+  assert.match(load.items.get('legacy-note').body, /Markdown body: café\./);
+  assert.equal(load.items.get('todo').body, 'TODO body.');
+  assert.equal(f.git('status', '--porcelain'), '');
+  assert.equal(f.git('rev-parse', 'HEAD'), commit);
+});
+
+test('excludes worktree changes, symlinks, gitlinks and unsupported paths', async (t) => {
+  const f = fixture(t);
+  seed(f);
+  const seedCommit = f.commit();
+  symlinkSync('legacy-note.md', join(f.dir, 'notes/link.md'));
+  symlinkSync('alpha', join(f.dir, 'repos/linked'), 'dir');
+  const note = (id) => `id: ${id}\ntype: note\nstatus: active\n`;
+  f.write('notes/nested/deep.yaml', note('nested-note'));
+  f.write('notes/unsupported.txt', note('unsupported-note'));
+  f.write('repos/beta/notes/repo-note.yaml', note('repo-note'));
+  f.write('repos/orphan/issues/open/orphan.yaml', issue('orphan', 'Unregistered', 'open'));
+  f.write('repos/alpha/issues/archive/archive.yaml', issue('archive', 'Archived', 'open'));
+  f.write('issues/open/legacy-root-issue.yaml', issue('legacy-root-issue', 'Unscoped', 'open'));
+  const commit = f.commit(() => {
+    f.git('update-index', '--add', '--cacheinfo', `160000,${seedCommit},notes/submodule.yaml`);
+  });
+  assert.match(f.git('ls-tree', '-r', commit), /160000 commit [0-9a-f]+\tnotes\/submodule\.yaml/);
+  f.write(alphaIssue, issue('alpha-issue', 'Dirty title', 'claimed'));
+  f.write('PROJECT.md', '---\nproject: staged-domain\n---\n');
+  f.git('add', 'PROJECT.md');
+  f.write('notes/untracked.yaml', note('untracked'));
+  rmSync(join(f.dir, 'repos/alpha/REPO.md'));
+  const before = f.git('status', '--porcelain');
+  const load = await loadSnapshot(f.dir);
+  assert.equal(load.commit, commit);
+  assert.equal(load.domain.project, 'snapshot-domain');
+  assert.equal(load.items.get('alpha-issue').title, 'Claimed issue');
+  assert.deepEqual([...load.repos.keys()], ['alpha', 'beta']);
+  assert.equal(load.items.size, 8);
+  assert.deepEqual(load.warnings, []);
+  assert.equal(f.git('status', '--porcelain'), before);
+  assert.equal(f.git('rev-parse', 'HEAD'), commit);
+});
+
+test('reports invalid, oversized and duplicate records without exposing their content', async (t) => {
+  const f = fixture(t);
+  seed(f);
+  f.write('notes/syntax.yaml', 'SECRET invalid: [unterminated\n');
+  f.write('notes/repeated-key.yaml', 'id: secret\nid: other\ntype: note\n');
+  f.write('notes/overlarge.yaml', `body: ${'x'.repeat(256 * 1024)}`);
+  f.write('notes/binary.yaml', Buffer.from([0xff, 0x75]));
+  f.write('notes/alias.yaml', 'id: alias\ntype: note\nanchor: &data [value]\nrelated: *data\n');
+  f.write('notes/deep.yaml', `id: deep\ntype: note\nnested: ${'['.repeat(60)}0${']'.repeat(60)}\n`);
+  f.write('notes/multidoc.yaml', 'id: multi\ntype: note\n---\nbody: second document\n');
+  f.write('notes/not-frontmatter.md', '# Not an item\n');
+  f.write('notes/collides.yaml', 'id: alpha-issue\ntype: note\nstatus: active\n');
+  f.write('repos/beta/issues/done/collides.yaml', issue('alpha-issue', 'Third duplicate', 'done'));
+  f.write('repos/beta/issues/closed/wrong-state.yaml', issue('wrong-state', 'Wrong state', 'open'));
+  f.write('repos/broken/REPO.md', '---\nrepo_id: does-not-match\n---\n# SECRET invalid\n');
+  f.write('notes/wrong-type.yaml', 'id: wrong-type\ntype: decision\nstatus: active\n');
+  f.write('notes/hostile-key.yaml', 'id: hostile-key\ntype: note\n__proto__: { renamed: true }\n');
+  f.commit();
+  const load = await loadSnapshot(f.dir);
+  assert.equal(load.items.size, 7);
+  assert.equal(load.items.has('alpha-issue'), false);
+  assert.deepEqual([...load.repos.keys()], ['alpha', 'beta']);
+  const warnings = new Map(load.warnings.map(({ path, reason }) => [path, reason]));
+  assert.equal(load.warnings.length, 15);
+  for (const path of ['notes/collides.yaml', alphaIssue, 'repos/beta/issues/done/collides.yaml']) {
+    assert.equal(warnings.get(path), 'Duplicate item ID');
+  }
+  assert.match(warnings.get('notes/overlarge.yaml'), /exceeds/);
+  assert.match(warnings.get('notes/deep.yaml'), /nesting/);
+  assert.match(warnings.get('notes/alias.yaml'), /aliases/);
+  assert.match(warnings.get('notes/binary.yaml'), /UTF-8/);
+  assert.match(warnings.get('repos/broken/REPO.md'), /manifest path/);
+  assert.doesNotMatch(JSON.stringify(load.warnings), /SECRET|unterminated|second document/);
+});
+
+test('pins one HEAD across a concurrent advance and uses only read plumbing', async (t) => {
+  const f = fixture(t);
+  seed(f);
+  const old = f.commit();
+  f.write('PROJECT.md', '---\nproject: next-domain\n---\n');
+  f.write(notePath, '---\ntype: note\nstatus: active\n---\n# New revision\n');
+  const next = f.commit();
+  f.git('update-ref', 'HEAD', old, next);
+  assert.equal(f.git('rev-parse', 'HEAD'), old);
+
+  // Advance HEAD just after resolving it, before listing the tree. Reject any
+  // command besides the intended read plumbing, including lifecycle/sync.
+  f.write('bin/git', `#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\t' "$@" >> "$SNAPSHOT_GIT_LOG"
+printf '\n' >> "$SNAPSHOT_GIT_LOG"
+[[ "$1 $2 $3" == '--git-dir=.git --no-replace-objects --no-optional-locks' ]]
+shift 3
+case "$1" in
+  rev-parse)
+    [[ "$# $2 $3" == '3 --verify HEAD^{commit}' ]]
+    "$SNAPSHOT_REAL_GIT" "$@"
+    "$SNAPSHOT_REAL_GIT" update-ref HEAD "$SNAPSHOT_NEXT" "$SNAPSHOT_OLD"
+    ;;
+  ls-tree)
+    [[ "$# $2 $3 $4 $5" == "11 -rlz --full-tree $SNAPSHOT_OLD --" ]]
+    exec "$SNAPSHOT_REAL_GIT" "$@"
+    ;;
+  cat-file)
+    [[ "$# $2" == '2 --batch' ]]
+    exec "$SNAPSHOT_REAL_GIT" "$@"
+    ;;
+  *) exit 99 ;;
+esac
+`, { mode: 0o755 });
+  const wrapperEnv = {
+    PATH: `${join(f.dir, 'bin')}:${process.env.PATH}`,
+    SNAPSHOT_GIT_LOG: join(f.dir, 'git.log'), SNAPSHOT_REAL_GIT: realGit, SNAPSHOT_OLD: old, SNAPSHOT_NEXT: next,
+  };
+  const original = Object.fromEntries(Object.keys(wrapperEnv).map((key) => [key, process.env[key]]));
+  Object.assign(process.env, wrapperEnv);
+  let load;
+  try {
+    load = await loadSnapshot(f.dir);
+  } finally {
+    for (const [key, value] of Object.entries(original)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+  assert.equal(f.git('rev-parse', 'HEAD'), next);
+  assert.equal(load.commit, old);
+  assert.equal(load.domain.project, 'snapshot-domain');
+  assert.equal(load.items.get('legacy-note').title, 'Legacy note');
+  const calls = readFileSync(wrapperEnv.SNAPSHOT_GIT_LOG, 'utf8').trim().split('\n');
+  assert.deepEqual(calls.map((line) => line.split('\t')[3]), ['rev-parse', 'ls-tree', 'cat-file', 'cat-file']);
+  const reloaded = await loadSnapshot(f.dir);
+  assert.equal(reloaded.commit, next);
+  assert.equal(reloaded.domain.project, 'next-domain');
+  assert.equal(reloaded.items.get('legacy-note').title, 'New revision');
+});
+
+test('uses the selected checkout, including a linked worktree, and rejects an unborn HEAD', async (t) => {
+  const f = fixture(t);
+  await assert.rejects(loadSnapshot(f.dir), /no readable HEAD commit/);
+  seed(f);
+  const commit = f.commit();
+  const worktree = join(f.dir, 'nested', 'linked');
+  f.git('worktree', 'add', '--quiet', '--detach', worktree, commit);
+  assert.equal((await loadSnapshot(worktree)).commit, commit);
+  const subdir = join(worktree, 'notes');
+  await assert.rejects(loadSnapshot(subdir), /no readable HEAD commit/);
+});
