@@ -11,8 +11,12 @@ const issueDirectories = new Map([
   ['done', ['done']], ['closed', ['closed']],
 ]);
 const issueFlagKeys = ['reviewed', 'verified', 'verification_blocked'];
+const itemTypeCodes = {
+  issue: 'ISS', 'functional-requirement': 'FRQ', 'quality-requirement': 'QRQ',
+  'constraint-requirement': 'CRQ', todo: 'TODO', decision: 'DEC', note: 'NOTE',
+};
 const idPattern = /^[a-z0-9][a-z0-9._-]*$/i;
-const generatedIdPattern = /^[A-Z0-9]+-[A-Z0-9]{1,4}-[0-9]{8}-[0-9]{6}-[0-9]{3}$/;
+const generatedIdPattern = /^[A-Z0-9]+-([A-Z0-9]{1,4})-[0-9]{8}-[0-9]{6}-[0-9]{3}$/;
 const repoPattern = /^[a-z][a-z0-9._-]*[a-z0-9]$/;
 const oidPattern = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 const recordBytes = 256 * 1024;
@@ -285,14 +289,23 @@ function validateHistory(item, requiresHistory) {
 }
 
 function makeItem(data, id, path, { stem, repoId, types, states }) {
-  const generated = generatedIdPattern.test(id);
+  const code = generatedIdPattern.exec(id)?.[1];
+  const generated = code !== undefined;
   requireRecord(!generated || id === stem, 'Item ID does not match its filename');
   const type = canonicalType(data.type);
   requireRecord(types.includes(type), 'Item type does not match its catalog');
+  requireRecord(!generated || code === itemTypeCodes[type], 'Item ID type code does not match its type');
   requireRecord(data.status == null || nonempty(data.status), 'Invalid item status');
   requireRecord(['title', 'owner', 'category'].every((key) => data[key] == null || isString(data[key])), 'Invalid item text metadata');
   requireRecord(data.related == null || (Array.isArray(data.related) && data.related.every(isId)), 'Invalid related item IDs');
-  validateHistory(data, generated && type === 'issue');
+  if (type === 'todo' || type.endsWith('-requirement')) {
+    // parseRecord also supplies the body of legacy Markdown items.
+    requireRecord(nonempty(data.body), 'Requirement or TODO must have a nonempty body');
+    requireRecord(!['current', 'events', 'messages'].some((key) => Object.hasOwn(data, key)),
+      'Requirement or TODO must not contain workflow history');
+  } else {
+    validateHistory(data, generated && type === 'issue');
+  }
   const status = data.status ?? 'unknown';
   const item = { ...data, id, type, status, repoId, path };
   item.title = data.title || /^# (.+)$/m.exec(data.body ?? '')?.[1] || '(untitled)';

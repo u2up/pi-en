@@ -359,6 +359,67 @@ messages:
   for (const { path } of expected) assert.ok(![...load.items.values()].some((item) => item.path === path));
 });
 
+test('requires a nonempty body and forbids workflow history in requirements and TODOs', async (t) => {
+  const f = fixture(t);
+  seed(f);
+  const body = 'body: |-\n  Private invalid text.\n';
+  const history = `current: { event: evt-1, message: msg-1 }
+events: [{ id: evt-1, type: opened, message: msg-1 }]
+messages: [{ id: msg-1, event: evt-1, body: Private invalid history. }]
+`;
+  const missingBody = 'Requirement or TODO must have a nonempty body';
+  const forbiddenHistory = 'Requirement or TODO must not contain workflow history';
+  const invalid = [
+    ['requirements', 'FRQ', 'functional-requirement', '', missingBody],
+    ['requirements', 'QRQ', 'quality-requirement', body + 'messages: null\n', forbiddenHistory],
+    ['todos', 'TODO', 'todo', 'body: "   "\n', missingBody],
+    ['todos', 'TODO', 'todo', body + history, forbiddenHistory],
+    ['todos', 'TODO', 'todo', body + 'current: null\n', forbiddenHistory],
+    ['todos', 'TODO', 'todo', body + 'events: []\n', forbiddenHistory],
+  ];
+  const expected = invalid.map(([dir, code, type, contents, reason], i) => {
+    const id = `SNAP-${code}-20261219-130005-00${i + 1}`;
+    const path = `${dir}/${id}.yaml`;
+    f.write(path, `schema: coordination-item/v1\nid: ${id}\ntype: ${type}\nstatus: active\ntestable: yes\n${contents}`);
+    return { path, reason };
+  });
+  f.write('requirements/legacy-requirement-slug.md', '---\nid: legacy-requirement\ntype: functional_reqs\nstatus: active\n---\n# Legacy requirement\n');
+  f.write('todos/legacy-todo.md', '---\ntype: todo\nstatus: open\n---\n# Legacy TODO\n');
+  f.commit();
+
+  const load = await loadSnapshot(f.dir);
+  assert.deepEqual(load.warnings, expected);
+  assert.equal(load.items.size, 10);
+  assert.equal(load.items.get('legacy-requirement').body, '# Legacy requirement\n');
+  assert.equal(load.items.get('legacy-todo').body, '# Legacy TODO\n');
+  assert.doesNotMatch(JSON.stringify(load.warnings), /Private invalid/);
+});
+
+test('requires the type code of a generated ID to match the canonical catalog type', async (t) => {
+  const f = fixture(t);
+  seed(f);
+  const requirement = 'SNAP-FRQ-20261219-130006-001';
+  f.write(`requirements/${requirement}.yaml`,
+    `id: ${requirement}\ntype: functional_reqs\nstatus: active\ntestable: yes\nbody: |-\n  Accepted body.\n`);
+  const invalid = [
+    ['notes', 'ODD', 'note'],
+    ['requirements', 'QRQ', 'functional_reqs'],
+    ['todos', 'NOTE', 'todo'],
+  ];
+  const expected = invalid.map(([dir, code, type], i) => {
+    const id = `SNAP-${code}-20261219-130006-00${i + 2}`;
+    const path = `${dir}/${id}.yaml`;
+    f.write(path, `id: ${id}\ntype: ${type}\nstatus: active\ntestable: yes\nbody: |-\n  Private invalid text.\n`);
+    return { path, reason: 'Item ID type code does not match its type' };
+  });
+  f.commit();
+
+  const load = await loadSnapshot(f.dir);
+  assert.deepEqual(load.warnings, expected);
+  assert.equal(load.items.size, 9);
+  assert.equal(load.items.get(requirement).type, 'functional-requirement');
+});
+
 test('requires both review and verification flags for closed issues', async (t) => {
   const f = fixture(t);
   seed(f);
