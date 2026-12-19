@@ -3,9 +3,9 @@
 This design covers slice D of the `pien web` v1 specification: the source
 checkout command, its locked runtime, and the Nix package boundary. The
 read-only snapshot reader, pairing boundary, and HTML browser are described
-by `PIEN-NOTE-20261219-151658-001` and are already on `main`. Non-Nix
-packaging is a separate slice (PIEN-ISS-20261219-152558-001) that reuses the
-bundle layout documented here.
+by the `pien web` v1 specification note and are already on `main`. Non-Nix
+packaging is a separate slice covered by INSTALL-001 that reuses the bundle
+layout documented here.
 
 ## Command surface
 
@@ -79,8 +79,17 @@ The pairing contract is unchanged from the HTML slice:
 
 ## Bundle layout for non-Nix packaging
 
-Slice E should package the same content the Nix wrapper assembles, so the
+`scripts/pi-en-build-release` is the documented, reproducible archive build
+command. It packages the same content the Nix wrapper assembles, so the
 non-Nix installer does not need `npm`:
+
+```bash
+./scripts/pi-en-build-release --fetch --output pi-en-release.tar.gz
+```
+
+`--fetch` runs `npm ci --prefix web --omit=dev --ignore-scripts` before
+packaging; without it the locked dependencies must already be installed. The
+archive layout is:
 
 ```text
 web/
@@ -97,12 +106,29 @@ web/
   node_modules/     # locked, production dependencies only
 ```
 
-- The bundle installs `web/` under the managed share directory and installs a
-  `pi-en-web` wrapper that points `PI_EN_WEB_ROOT` at it. Both the source
-  checkout and the Nix wrapper already key off `PI_EN_WEB_ROOT`, so the bundle
-  needs no new resolution logic.
-- `node_modules` must contain only the production dependencies pinned in
+The build excludes `web/test/` and any source-checkout `node_modules/.bin`
+shims. `scripts/pi-en-web-license-notices.mjs` generates `LICENSE.notices` from
+the installed packages so notices track the locked dependency set.
+
+`scripts/pi-en-install-non-nix` copies `web/` under the managed share
+directory, installs a `pi-en-web` wrapper that points `PI_EN_WEB_ROOT` at it,
+and records every Web path in the install manifest so upgrades and uninstall
+remove them. Both the source checkout and the Nix wrapper key off
+`PI_EN_WEB_ROOT`, so the bundle needs no new resolution logic.
+
+- `node_modules` contains only the production dependencies pinned in
   `web/package-lock.json` (`markdown-it` and `yaml` plus their transitive
-  dependencies), and it must ship license notices for every package.
-- Node remains optional: the core install reports a missing optional bundle
-  with setup instructions, and Node is checked only when `pien web` launches.
+  dependencies), and it ships license notices for every package.
+- Node remains optional: an unbundled plain source install still installs the
+  `pi-en-web` help entry point, reports a missing optional bundle with `npm ci`
+  setup instructions, and preserves the core coordination and installer checks.
+  Node is checked only when `pien web` launches.
+- Downgrading to a payload without `web/` removes the managed bundle and
+  wrapper, preserving unrelated commands and files.
+
+## Covers
+
+| Requirement | Coordination item |
+|-------------|-------------------|
+| CMD-028 | PIEN-FRQ-20260725-125507-001 |
+| INSTALL-001 | PIEN-FRQ-20260701-182129-001 |

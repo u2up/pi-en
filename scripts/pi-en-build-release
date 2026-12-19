@@ -1,0 +1,114 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+  cat <<'USAGE'
+pi-en-build-release - build a non-Nix release archive with the Web bundle
+
+Usage:
+  scripts/pi-en-build-release [--output PATH] [--fetch] [--help]
+
+Options:
+  --output PATH  Archive to write; default: pi-en-release.tar.gz in the
+                 repository root.
+  --fetch        Run 'npm ci --prefix web --omit=dev --ignore-scripts' to
+                 populate web/node_modules before packaging. Without it the
+                 locked dependencies must already be installed.
+  -h, --help     Show this help.
+
+The archive contains the non-Nix payload directories scripts/, role-manager/,
+pi-skill-templates/, and web/. The web/ directory includes the pinned
+production dependencies from web/package-lock.json plus web/LICENSE.notices.
+Installing the archive never runs npm and never fetches Web dependencies.
+USAGE
+}
+
+output=""
+fetch=0
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --output)
+      [ "$#" -ge 2 ] || { echo "pi-en-build-release: --output requires a value" >&2; exit 2; }
+      output="$2"
+      shift 2
+      ;;
+    --output=*)
+      output="${1#--output=}"
+      shift
+      ;;
+    --fetch)
+      fetch=1
+      shift
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      echo "pi-en-build-release: unknown argument: $1" >&2
+      exit 2
+      ;;
+  esac
+done
+
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+repo_root="$(cd "$script_dir/.." && pwd -P)"
+web_source="$repo_root/web"
+
+if [ ! -f "$repo_root/scripts/pien" ] \
+  || [ ! -d "$repo_root/role-manager" ] \
+  || [ ! -d "$repo_root/pi-skill-templates" ]; then
+  echo "pi-en-build-release: run from a pi-en checkout with scripts/, role-manager/, and pi-skill-templates/" >&2
+  exit 1
+fi
+if [ ! -f "$web_source/cli.mjs" ] || [ ! -f "$web_source/package-lock.json" ]; then
+  echo "pi-en-build-release: Web sources are missing from $web_source" >&2
+  exit 1
+fi
+
+if [ ! -d "$web_source/node_modules" ]; then
+  if [ "$fetch" = "1" ]; then
+    command -v npm >/dev/null 2>&1 || {
+      echo "pi-en-build-release: npm is required for --fetch" >&2
+      exit 127
+    }
+    ( cd "$repo_root" && npm ci --prefix web --omit=dev --ignore-scripts )
+  else
+    echo "pi-en-build-release: web/node_modules is missing; run 'npm ci --prefix web --ignore-scripts' or pass --fetch" >&2
+    exit 1
+  fi
+fi
+
+if [ -z "$output" ]; then
+  output="$repo_root/pi-en-release.tar.gz"
+fi
+case "$output" in
+  /*) ;;
+  *) output="$(pwd -P)/$output" ;;
+esac
+mkdir -p "$(dirname "$output")"
+
+stage="$(mktemp -d)"
+trap 'rm -rf "$stage"' EXIT
+payload="$stage/pi-en-release"
+mkdir -p "$payload"
+
+cp -R "$repo_root/scripts" "$payload/scripts"
+cp -R "$repo_root/role-manager" "$payload/role-manager"
+cp -R "$repo_root/pi-skill-templates" "$payload/pi-skill-templates"
+
+# Copy the Web sources without tests or a source checkout's installed
+# dependencies, then add exactly the locked production tree and notices.
+mkdir -p "$payload/web"
+( cd "$web_source" && tar -cf - \
+    --exclude=./node_modules \
+    --exclude=./test \
+    --exclude=./.gitignore \
+    . ) | ( cd "$payload/web" && tar -xf - )
+cp -R "$web_source/node_modules" "$payload/web/node_modules"
+rm -rf "$payload/web/node_modules/.bin" "$payload/web/node_modules/.package-lock.json"
+node "$repo_root/scripts/pi-en-web-license-notices.mjs" "$web_source/node_modules" \
+  > "$payload/web/LICENSE.notices"
+
+tar -czf "$output" -C "$stage" pi-en-release
+echo "Built $output"

@@ -196,6 +196,74 @@ assert_adapter_removed "$local_prefix" pi-en-codex
   done
 )
 
+# Web payload coverage. Build the documented release archive, install its
+# optional bundle, and verify manifest ownership, upgrade, downgrade, and
+# uninstall behavior. Skip only when the locked test dependencies are absent.
+web_deps_present=0
+if [ -f "$repo_root/web/node_modules/markdown-it/package.json" ] \
+  && [ -f "$repo_root/web/node_modules/yaml/package.json" ]; then
+  web_deps_present=1
+fi
+
+if [ "$web_deps_present" = "1" ]; then
+  web_release_tar="$workdir/pi-en-release.tar.gz"
+  "$repo_root/scripts/pi-en-build-release" --output "$web_release_tar" >/dev/null
+  tar -tzf "$web_release_tar" > "$workdir/web-release.list"
+  grep -qx 'pi-en-release/web/LICENSE.notices' "$workdir/web-release.list"
+  grep -qx 'pi-en-release/web/node_modules/yaml/package.json' "$workdir/web-release.list"
+
+  web_prefix="$workdir/web-prefix"
+  PI_EN_INSTALL_PREFER_REMOTE=1 "$repo_root/scripts/pi-en-install-non-nix" \
+    --prefix "$web_prefix" --artifact-url "file://$web_release_tar"
+  assert_file "$web_prefix/bin/pi-en-web"
+  assert_file "$web_prefix/share/pi-en/web/cli.mjs"
+  assert_file "$web_prefix/share/pi-en/web/package-lock.json"
+  assert_file "$web_prefix/share/pi-en/web/LICENSE.notices"
+  assert_file "$web_prefix/share/pi-en/web/node_modules/markdown-it/package.json"
+  assert_file "$web_prefix/share/pi-en/web/node_modules/yaml/package.json"
+  [ ! -e "$web_prefix/share/pi-en/web/test" ] || {
+    echo 'bundled Web payload must not ship the test suite' >&2
+    exit 1
+  }
+  grep -q '^markdown-it ' "$web_prefix/share/pi-en/web/LICENSE.notices"
+  grep -qx "$web_prefix/bin/pi-en-web" "$web_prefix/share/pi-en/install-manifest"
+  grep -qx "$web_prefix/share/pi-en/web/cli.mjs" "$web_prefix/share/pi-en/install-manifest"
+  grep -qx "$web_prefix/share/pi-en/web/node_modules/yaml/package.json" "$web_prefix/share/pi-en/install-manifest"
+  PI_EN_INSIDE_SANDBOX=0 "$web_prefix/bin/pien" help web | grep -q 'pien web'
+  PI_EN_INSIDE_SANDBOX=0 "$web_prefix/bin/pi-en-web" --help | grep -q -- '--coord-dir'
+
+  # A genuinely pre-Web payload drops the managed bundle and wrapper while
+  # leaving core commands and unrelated files intact.
+  printf 'unrelated web install file\n' > "$web_prefix/bin/unrelated-web-command"
+  pre_web_root="$workdir/pre-web-root/pi-en-main"
+  mkdir -p "$pre_web_root"
+  cp -R "$repo_root/scripts" "$pre_web_root/scripts"
+  cp -R "$repo_root/role-manager" "$pre_web_root/role-manager"
+  cp -R "$repo_root/pi-skill-templates" "$pre_web_root/pi-skill-templates"
+  rm -f "$pre_web_root/scripts/pi-en-web" "$pre_web_root/scripts/pi-en-build-release" \
+    "$pre_web_root/scripts/pi-en-web-license-notices.mjs"
+  pre_web_tar="$workdir/pi-en-pre-web.tar.gz"
+  tar -czf "$pre_web_tar" -C "$workdir/pre-web-root" pi-en-main
+  PI_EN_INSTALL_PREFER_REMOTE=1 "$repo_root/scripts/pi-en-install-non-nix" \
+    --prefix "$web_prefix" --artifact-url "file://$pre_web_tar"
+  [ ! -e "$web_prefix/share/pi-en/web" ] || { echo 'Web payload survived downgrade' >&2; exit 1; }
+  [ ! -e "$web_prefix/bin/pi-en-web" ] || { echo 'pi-en-web wrapper survived downgrade' >&2; exit 1; }
+  grep -qx 'unrelated web install file' "$web_prefix/bin/unrelated-web-command"
+  PI_EN_INSIDE_SANDBOX=0 "$web_prefix/bin/pien" help >/dev/null
+  "$web_prefix/bin/pien" coord status --help >/dev/null
+
+  # Reinstalling the bundle and then uninstalling removes every managed Web
+  # path, including node_modules, and preserves unrelated files.
+  PI_EN_INSTALL_PREFER_REMOTE=1 "$repo_root/scripts/pi-en-install-non-nix" \
+    --prefix "$web_prefix" --artifact-url "file://$web_release_tar"
+  "$web_prefix/bin/pi-en-uninstall"
+  for leftover in bin/pi-en-web share/pi-en/web share/pi-en/scripts/pi-en-web \
+    share/pi-en/web/node_modules/yaml/package.json; do
+    [ ! -e "$web_prefix/$leftover" ] || { echo "Web path survived uninstall: $leftover" >&2; exit 1; }
+  done
+  grep -qx 'unrelated web install file' "$web_prefix/bin/unrelated-web-command"
+fi
+
 remote_script_dir="$workdir/remote-script"
 mkdir -p "$remote_script_dir"
 cp "$repo_root/scripts/pi-en-install-non-nix" "$remote_script_dir/pi-en-install-non-nix"

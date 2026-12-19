@@ -596,8 +596,26 @@ utilities must already be available for host-runtime use.
   ```
 
   Release artifacts can contain only the Pi-en payload directories
-  (`scripts/`, `role-manager/`, and `pi-skill-templates/`); end users do not
-  need a full Git clone for installation.
+  (`scripts/`, `role-manager/`, and `pi-skill-templates/`) plus the optional
+  `web/` bundle; end users do not need a full Git clone for installation.
+
+- **Build a release archive with the optional Web bundle.** Release automation
+  uses the documented, reproducible bundle build command:
+
+  ```bash
+  ./scripts/pi-en-build-release --fetch --output pi-en-release.tar.gz
+  ```
+
+  The archive contains `web/` with the Web sources, the production
+  dependencies pinned by `web/package-lock.json`, and `web/LICENSE.notices`.
+  `--fetch` runs `npm ci --prefix web --omit=dev --ignore-scripts` first;
+  without it, `web/node_modules` must already be installed. The installer
+  copies the bundle under `$PREFIX/share/pi-en/web`, installs a `pi-en-web`
+  wrapper that points `PI_EN_WEB_ROOT` at it, and records every managed path in
+  the install manifest. Installing or launching the bundle never runs `npm` and
+  never fetches packages. An unbundled plain source install still installs the
+  core commands: `pien web` then reports the missing optional bundle with
+  `npm ci` instructions, while `pien help web` keeps working without Node.
 
 - **Install from a Git URL and update later.** `--url` accepts local
   repositories and arbitrary Git remotes, while `--ref` accepts branches, tags,
@@ -634,6 +652,12 @@ utilities must already be available for host-runtime use.
   does not install or track `bin/pi-en-claude`. If you already ran that update,
   running the new installer repairs the prefix. For a Git-source installation,
   pass `--url URL --ref REF` to the new installer to keep Git origin tracking.
+
+  Web is managed the same way. A pre-Web installed updater copies the new
+  scripts but does not lay down `share/pi-en/web` or `bin/pi-en-web`. Re-run
+  `./scripts/pi-en-install-non-nix --prefix PREFIX` from the new checkout or
+  release archive, or run `pien update` again after the new installer replaces
+  the installed copy, to repair the prefix and add the Web bundle.
 
   To remove installed files later, use the manifest-backed uninstall command:
 
@@ -1311,6 +1335,12 @@ outer-terminal launcher commands.
 `npm ci`. The Web sources, Node runtime, and locked `node_modules` are packaged
 by `pi-en.lib.mkPiEnWeb` and attached only to the `pien` dispatcher that opts
 in. Web stays out of `mkRuntime`, the Bubblewrap tools, and `pi-core`.
+
+A non-Nix install built with `scripts/pi-en-build-release` ships the same
+bundle under `$PREFIX/share/pi-en/web`, so the installed `pien web` command
+also needs no `npm ci` or network access. When a non-Nix install has no
+bundle, `pien web` reports the missing optional payload and the source-checkout
+setup command instead of failing with a generic error.
 
 ### Lower-level entrypoints
 

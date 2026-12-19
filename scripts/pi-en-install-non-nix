@@ -85,8 +85,11 @@ Options:
 
 The installer copies pi-en scripts and support data under
 PREFIX/share/pi-en, installs wrapper commands under PREFIX/bin, and writes a
-manifest that pi-en-uninstall can use later. It does not install or pin host
-runtime tools; use the Nix flake/devshell for a pinned runtime.
+manifest that pi-en-uninstall can use later. When the payload contains a web/
+bundle, the optional Web runtime is installed under PREFIX/share/pi-en/web and
+tracked by the manifest; without it `pien web` reports the missing bundle. The
+installer does not install or pin host runtime tools; use the Nix flake/devshell
+for a pinned runtime.
 USAGE
 }
 
@@ -271,16 +274,23 @@ write_manifest() {
   [ ! -f "$origin_file" ] || printf '%s\n' "$origin_file" >> "$tmp_manifest"
   find "$share_dir/scripts" "$share_dir/role-manager" "$share_dir/pi-skill-templates" \
     -mindepth 1 -type f -print | sort >> "$tmp_manifest"
+  if [ -d "$share_dir/web" ]; then
+    # Web node_modules may contain symlinks, so track links as well as files.
+    find "$share_dir/web" -mindepth 1 \( -type f -o -type l \) -print | sort >> "$tmp_manifest"
+  fi
   [ ! -f "$completion_dir/pien" ] || printf '%s\n' "$completion_dir/pien" >> "$tmp_manifest"
   find "$share_dir/scripts" "$share_dir/role-manager" "$share_dir/pi-skill-templates" \
     -depth -type d -print >> "$tmp_manifest"
+  if [ -d "$share_dir/web" ]; then
+    find "$share_dir/web" -depth -type d -print >> "$tmp_manifest"
+  fi
   printf '%s\n' "$completion_dir" "$prefix/share/bash-completion" "$share_dir" "$prefix/share" "$bin_dir" >> "$tmp_manifest"
   mv "$tmp_manifest" "$manifest"
 }
 
 remove_empty_parents() {
   local dir
-  for dir in "$share_dir/scripts" "$share_dir/role-manager" "$share_dir/pi-skill-templates" "$completion_dir" "$prefix/share/bash-completion" "$share_dir" "$prefix/share" "$bin_dir"; do
+  for dir in "$share_dir/scripts" "$share_dir/role-manager" "$share_dir/pi-skill-templates" "$share_dir/web" "$completion_dir" "$prefix/share/bash-completion" "$share_dir" "$prefix/share" "$bin_dir"; do
     rmdir "$dir" 2>/dev/null || true
   done
 }
@@ -367,6 +377,45 @@ pi_en_share_dir=$share_dir_q
 exec /usr/bin/env bash "\$pi_en_share_dir/scripts/pi-en-install-non-nix" --uninstall --prefix "\$pi_en_prefix" "\$@"
 EOF
   chmod +x "$bin_dir/pi-en-uninstall"
+}
+
+# The Web payload is optional and lives under the managed share directory. The
+# wrapper points PI_EN_WEB_ROOT at it so the Web CLI and its locked, bundled
+# node_modules resolve without a source checkout.
+install_web_wrapper() {
+  local bin_dir_q share_dir_q
+  bin_dir_q="$(shell_quote "$bin_dir")"
+  share_dir_q="$(shell_quote "$share_dir")"
+  cat > "$bin_dir/pi-en-web" <<EOF
+#!/usr/bin/env bash
+set -euo pipefail
+pi_en_bin_dir=$bin_dir_q
+pi_en_share_dir=$share_dir_q
+export PATH="\$pi_en_bin_dir:\${PATH:-}"
+export PI_EN_COORD_LIB="\${PI_EN_COORD_LIB:-\$pi_en_share_dir/scripts/pi-en-coord-lib.sh}"
+export PI_EN_WEB_ROOT="\${PI_EN_WEB_ROOT:-\$pi_en_share_dir/web}"
+exec /usr/bin/env bash "\$pi_en_share_dir/scripts/pi-en-web" "\$@"
+EOF
+  chmod +x "$bin_dir/pi-en-web"
+}
+
+install_web_payload() {
+  local web_source="$1/web"
+  rm -rf "$share_dir/web"
+  [ -d "$web_source" ] || return 0
+  mkdir -p "$share_dir/web"
+  ( cd "$web_source" && tar -cf - --exclude=./node_modules --exclude=./test --exclude=./.gitignore . ) \
+    | ( cd "$share_dir/web" && tar -xf - )
+  if [ -d "$web_source/node_modules" ]; then
+    cp -R "$web_source/node_modules" "$share_dir/web/node_modules"
+    # npm-created bin shims are not needed at runtime and can be dangling.
+    rm -rf "$share_dir/web/node_modules/.bin"
+  fi
+  if [ ! -d "$web_source/node_modules" ]; then
+    echo "pi-en-install-non-nix: note: this payload has no Web bundle." >&2
+    echo "pi-en-install-non-nix: 'pien web' help works, but launching needs locked dependencies." >&2
+    echo "pi-en-install-non-nix: build a release archive with scripts/pi-en-build-release." >&2
+  fi
 }
 
 install_update_wrapper() {
@@ -701,12 +750,26 @@ for name in pi-en-codex pi-en-claude; do
   fi
 done
 
+# Web is an optional payload. The help/launch entry point comes from
+# scripts/pi-en-web; the bundle adds the locked dependencies and notices.
+if [ -f "$share_dir/scripts/pi-en-web" ]; then
+  chmod +x "$share_dir/scripts/pi-en-web"
+  install_web_payload "$source_root"
+  command_names+=("pi-en-web")
+else
+  rm -rf "$share_dir/web"
+  if manifest_owns_wrapper "pi-en-web"; then
+    rm -f "$bin_dir/pi-en-web"
+  fi
+fi
+
 /usr/bin/env bash "$share_dir/scripts/pien" completion bash > "$completion_dir/pien"
 
 for name in "${command_names[@]}"; do
   case "$name" in
     pi-en|pi-en-shell) install_wrapper "$name" pi-en-launcher ;;
     pi-en-update|pi-en-uninstall) ;;
+    pi-en-web) install_web_wrapper ;;
     *) install_wrapper "$name" "$name" ;;
   esac
 done

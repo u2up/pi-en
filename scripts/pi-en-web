@@ -85,16 +85,24 @@ fi
 
 coord_dir="$(coord_resolve_dir "$coord_dir_opt")"
 
-# Node is checked only when actually launching the server. Help and argument
-# validation never need it, and the server never installs dependencies.
+# The Web sources and their locked node_modules are an optional payload. Check
+# the bundle before Node so a payload without Web fails with repair guidance
+# instead of a generic launch error. Help never reaches this point.
+if [ ! -f "$web_root/cli.mjs" ]; then
+  echo "pi-en-web: the optional Web bundle is not installed at $web_root" >&2
+  echo "pi-en-web: install a release payload that includes web/, or from a source checkout run" >&2
+  echo "pi-en-web: 'npm ci --prefix web --ignore-scripts' once and retry." >&2
+  echo "pi-en-web: run 'pien help web' for usage." >&2
+  exit 1
+fi
+
+# Node is checked only when actually launching the server. Argument
+# validation and help never need it, and the server never installs
+# dependencies.
 if ! command -v node >/dev/null 2>&1; then
   echo "pi-en-web: Node.js is required to run 'pien web'." >&2
   echo "pi-en-web: install Node 20 or newer, or use 'nix run .#pien -- web'." >&2
   exit 127
-fi
-if [ ! -f "$web_root/cli.mjs" ]; then
-  echo "pi-en-web: Web CLI not found at $web_root/cli.mjs" >&2
-  exit 1
 fi
 
 exec node "$web_root/cli.mjs" --coord-dir "$coord_dir" --port "$port"
