@@ -32,6 +32,8 @@ Runtime:
   PI_EN_COORD_LINT_CACHE_DIR, PI_EN_COORD_LINT_CACHE_DEBUG, PI_EN_COORD_LINT_CACHE,
   and PI_EN_COORD_LINT_VERSION_SALT are deprecated and no longer enable or
   configure a cache. Existing cache files are left untouched.
+  Set PI_EN_COORD_LINT_VENDORED_SCRIPTS=fail to reject project scripts that
+  differ from the active Pi-en copies instead of warning about them.
 
 Checks:
   - item status and issue status-directory consistency;
@@ -155,12 +157,21 @@ else
   rm -f "$repo_err"
 fi
 
+# Nix and non-Nix wrappers run lint from the shipped scripts directory.
+# A source checkout has the same layout. Don't treat a standalone lint copy
+# as an install or use PATH wrappers as reference files.
+active_scripts=""
+if [ -f "$script_dir/pien" ] && ! [ "$project_root/scripts" -ef "$script_dir" ]; then
+  active_scripts="$script_dir"
+fi
+
 cd "$coord_dir"
 scan_counts="$(
   # Let the scanner batch repo ID checks with the same predicate as the wrapper.
   export -f coord_repo_id_is_valid
-  printf '%s\0%s' "$project_root" "$resolved_repo_id" | node "$script_dir/pi-en-coord-lint-scan.cjs" \
-    "$all_repos" "$explicit_repo_id" "$require_done_or_closed" "$warn_legacy_ids" "$BASH"
+  printf '%s\0%s\0%s' "$project_root" "$resolved_repo_id" "$active_scripts" |
+    node "$script_dir/pi-en-coord-lint-scan.cjs" \
+      "$all_repos" "$explicit_repo_id" "$require_done_or_closed" "$warn_legacy_ids" "$BASH"
 )"
 read -r failures warnings items_seen <<< "$scan_counts"
 

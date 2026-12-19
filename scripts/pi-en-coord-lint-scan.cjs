@@ -9,9 +9,9 @@ const { homedir } = require('node:os');
 // the same order as in the original linter.
 const [allRepos, explicitRepo, strict, warnLegacy, bash] = process.argv.slice(2);
 // Latin-1 strings here represent bytes, not text in a particular locale.
-// Keep the root and selected repo off argv so they retain the same raw bytes
+// Keep paths and the selected repo off argv so they retain the same raw bytes
 // as filenames and YAML IDs, regardless of the host's character encoding.
-const [projectRoot, selectedRepo] = fs.readFileSync(0, 'latin1').split('\0');
+const [projectRoot, selectedRepo, activeScripts] = fs.readFileSync(0, 'latin1').split('\0');
 const bytes = value => Buffer.from(value, 'latin1');
 let failures = 0;
 let warnings = 0;
@@ -610,6 +610,26 @@ function validateTest(file, byId, byStem) {
   if (file !== expected) fail(`${file} must live at ${expected}`);
 }
 
+function checkVendoredScripts() {
+  if (!activeScripts) return;
+  const report = process.env.PI_EN_COORD_LINT_VENDORED_SCRIPTS === 'fail' ? fail : warn;
+  const scripts = `${projectRoot}/scripts`;
+  const names = entries(scripts).map(entry => entry.name.toString('latin1'))
+    .filter(name => name.startsWith('pi-en-coord-')).sort();
+  for (const name of names) {
+    const vendored = `${scripts}/${name}`;
+    const installed = `${activeScripts}/${name}`;
+    if (!isFile(vendored) || !isFile(installed)) continue;
+    try {
+      if (fs.readFileSync(bytes(vendored)).equals(fs.readFileSync(bytes(installed)))) continue;
+    } catch {
+      // Without two readable copies there is no reliable comparison.
+      continue;
+    }
+    report(`vendored scripts/${name} differs from active Pi-en scripts in ${activeScripts}`);
+  }
+}
+
 const { repos, items: files, tests } = inventory();
 orderFiles([repos, files, tests]);
 for (const removed of ['WORKSPACE.md', 'workspace', 'projects']) {
@@ -649,4 +669,5 @@ const { byId, byStem } = indexItems(items, scalar, generatedIds);
 const checks = { generatedIds, behaviorIds, importMarkers, repoIds };
 for (const item of items) validateItem(item, scalar, checks);
 for (const test of tests) validateTest(test, byId, byStem);
+checkVendoredScripts();
 console.log(`${failures} ${warnings} ${items.length}`);

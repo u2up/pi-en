@@ -5,7 +5,7 @@ repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd -P)"
 export PATH="$repo_root/scripts:$PATH" LC_ALL=C
 unset PI_EN_COORD_LIB PI_EN_COORD_DIR PI_EN_COORD_REPO_ID PI_EN_COORD_PROJECT_ROOT \
   PI_EN_COORD_LINT_ROOT_ISSUES PI_EN_COORD_LINT_CACHE PI_EN_COORD_LINT_CACHE_DIR \
-  PI_EN_COORD_LINT_CACHE_DEBUG PI_EN_COORD_LINT_VERSION_SALT
+  PI_EN_COORD_LINT_CACHE_DEBUG PI_EN_COORD_LINT_VERSION_SALT PI_EN_COORD_LINT_VENDORED_SCRIPTS
 
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
@@ -127,7 +127,8 @@ run() {
   printf '[%s] exit=%s\nstdout:\n' "$name" "$code"
   sed -e "s@$tmp@<fixture>@g" -e 's/ $/<SP>/' "$tmp/out"
   printf 'stderr:\n'
-  sed -e "s@$tmp@<fixture>@g" -e 's/ $/<SP>/' "$tmp/err"
+  sed -e "s@$tmp@<fixture>@g" -e 's/ $/<SP>/' \
+    -e '/^pi-en-coord-lint: WARN: vendored scripts\//s@ in /.*$@ in <active scripts>@' "$tmp/err"
 }
 
 transcript() (

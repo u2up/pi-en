@@ -351,6 +351,14 @@ Coordination lint always performs a full, uncached check. It requires Node.js
 (`node` on `PATH`), which the Nix package provides. Non-Nix installation does
 not require Node.js; install it on the host before running lint.
 
+Lint warns when files under the project's `scripts/pi-en-coord-*` differ from
+same-named files in the Pi-en script bundle running lint. Set
+`PI_EN_COORD_LINT_VENDORED_SCRIPTS=fail` to treat each difference as a failure
+in an integration gate. There is no comparison when lint runs without a
+recognizable Pi-en bundle or from the project's own script directory. Lint
+never rewrites vendored files and still prefers an executable project-local
+requirements coverage generator when one is present.
+
 `PI_EN_COORD_LINT_CACHE_DIR`, `PI_EN_COORD_LINT_CACHE_DEBUG`,
 `PI_EN_COORD_LINT_CACHE`, and `PI_EN_COORD_LINT_VERSION_SALT` are deprecated.
 Unset them to suppress the deprecation diagnostics. Lint neither reads nor

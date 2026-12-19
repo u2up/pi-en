@@ -55,8 +55,9 @@ pi-en-coord-lint: WARN: issues/open/old-issue.yml uses root issues/ during repo-
 stdout:
 stderr:
 pi-en-coord-lint: WARN: issues/open/old-issue.yml uses root issues/ during repo-scope migration
+pi-en-coord-lint: WARN: vendored scripts/pi-en-coord-generate-requirements-coverage differs from active Pi-en scripts in <active scripts>
 pi-en-coord-lint: FAIL: requirements coverage: project coverage override for --check
-pi-en-coord-lint: 1 failure(s), 1 warning(s), 6 item(s) checked
+pi-en-coord-lint: 1 failure(s), 2 warning(s), 6 item(s) checked
 [invalid-items-and-stale-coverage] exit=1
 stdout:
 stderr:
