@@ -250,8 +250,14 @@ test('rejects alternate write routes and unsupported methods', async (t) => {
     assert.equal(res.headers.allow, 'GET, HEAD', method);
   }
   const getPair = await call(server.port, { method: 'GET', path: '/pair', headers });
-  assert.equal(getPair.status, 405);
-  assert.equal(getPair.headers.allow, 'POST');
+  assert.equal(getPair.status, 200);
+  assert.match(getPair.headers['content-type'], /text\/html/);
+  assert.match(getPair.body, /<form method="post" action="\/pair">/);
+  for (const method of ['PUT', 'DELETE', 'PATCH']) {
+    const res = await call(server.port, { method, path: '/pair', headers });
+    assert.equal(res.status, 405, method);
+    assert.equal(res.headers.allow, 'GET, HEAD, POST', method);
+  }
 });
 
 test('sends no-store responses without CORS or framing allowances', async (t) => {

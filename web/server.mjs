@@ -10,10 +10,35 @@ const proxyHeaders = [
 function securityHeaders(extra = {}) {
   return {
     'Cache-Control': 'no-store',
+    'Content-Security-Policy': "default-src 'none'; style-src 'self'; img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+    'Referrer-Policy': 'same-origin',
     'X-Content-Type-Options': 'nosniff',
     'X-Frame-Options': 'DENY',
     ...extra,
   };
+}
+
+// A plain pairing form with no coordination data, no stylesheet, and no
+// script. GET /pair is a read route; POST /pair remains the only mutation.
+function renderPairPage() {
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="same-origin">
+<title>Pair pien web</title>
+</head>
+<body>
+<h1>Pair pien web</h1>
+<p>Enter the one-time pairing code printed in the terminal that started the server.</p>
+<form method="post" action="/pair">
+<label>Pairing code <input type="text" name="code" autocomplete="off" autofocus></label>
+<button type="submit">Pair</button>
+</form>
+</body>
+</html>
+`;
 }
 
 function authorityFor(host, port) {
@@ -118,17 +143,21 @@ export async function startWebServer({
     if (req.headers.host !== authority) return reject(res, 400);
 
     if (url.pathname === '/pair') {
-      if (req.method !== 'POST') return reject(res, 405, 'POST');
+      if (req.method === 'GET' || req.method === 'HEAD') {
+        return respond(res, 200, {
+          headers: { 'Content-Type': 'text/html; charset=utf-8' },
+          body: renderPairPage(),
+        });
+      }
+      if (req.method !== 'POST') return reject(res, 405, 'GET, HEAD, POST');
       return pair(req, res, url);
     }
 
     if (req.method !== 'GET' && req.method !== 'HEAD') return reject(res, 405, 'GET, HEAD');
     if (!pairing.authorize(req.headers.cookie)) return reject(res, 401);
 
-    res.setHeader('Cache-Control', 'no-store');
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('X-Frame-Options', 'DENY');
-    await handleRead(req, res, { session: true });
+    for (const [name, value] of Object.entries(securityHeaders())) res.setHeader(name, value);
+    await handleRead(req, res, { session: true, url });
   }
 
   async function pair(req, res, url) {
