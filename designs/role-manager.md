@@ -157,6 +157,63 @@ Already-read instructions can remain in conversation history; `/role-new` is
 the clean-session option. See `role-manager/ROLE_FILE_SCHEMA.md` for extension,
 override, validation, and compatibility behavior.
 
+## Role defaults store (v1)
+
+Role support stores one provider/model/thinking preset for all selected roles
+in a single implementation checkout. The store is deliberately separate from
+role activation so file handling can be reviewed and reused on its own.
+
+The store lives at `<implementation-root>/.pi/role-defaults.json` and contains
+exactly one JSON object:
+
+```json
+{
+  "version": 1,
+  "provider": "anthropic",
+  "model": "claude-sonnet-4-5",
+  "thinking": "medium"
+}
+```
+
+- `version` is the integer `1`.
+- `provider` and `model` are non-empty ID strings.
+- `thinking` is one of the `THINKING_LEVELS` values from
+  `role-manager/lib/role-schema.mjs`.
+- No credentials, endpoints, per-role entries, or other fields are persisted.
+
+### Resolution
+
+`resolveImplementationRoot()` selects the checkout that owns the store:
+
+1. when `PI_EN_INSIDE_SANDBOX=1`, the mounted project root `/workspace`;
+2. otherwise the Git worktree root of the Pi context directory;
+3. otherwise that context directory itself when it is outside Git.
+
+Resolution never uses `PI_EN_COORD_DIR`, the user's Pi agent directory, or
+another checkout. The store path is always derived as `.pi/role-defaults.json`
+under the resolved root. A path component that is a symlink resolving outside
+the checkout is rejected, so reads, writes, and removals stay inside the
+project.
+
+### API and diagnostics
+
+`role-manager/lib/role-defaults.mjs` exposes:
+
+- `readRoleDefaults(options)` — returns `{ status, path, preset?,
+  diagnostic? }`. `status` is `ok`, `missing` (quiet), `malformed`,
+  `unsupported-version`, or `unreadable`; only `ok` carries a usable
+  `preset`. Reading never creates a file.
+- `writeRoleDefaults({ provider, model, thinking }, options)` — validates the
+  preset, creates the parent directory when needed, writes a temporary
+  sibling, and atomically renames it over the target so a failure cannot
+  truncate an existing file. Returns `{ ok, path, preset?, diagnostic? }`.
+- `removeRoleDefaults(options)` — removing a missing file succeeds with
+  `removed: false`; other removal errors return `ok: false` with a
+  diagnostic.
+
+Role activation and slash commands consume these functions in later work; this
+section only defines the file and function contract.
+
 ## Commands
 
 The extension should expose these commands:

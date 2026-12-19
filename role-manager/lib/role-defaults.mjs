@@ -1,0 +1,370 @@
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  readlinkSync,
+  realpathSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { randomBytes } from "node:crypto";
+import { dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { THINKING_LEVELS } from "./role-schema.mjs";
+
+// Versioned on-disk contract for the implementation-checkout role defaults.
+export const ROLE_DEFAULTS_VERSION = 1;
+export const ROLE_DEFAULTS_FILENAME = "role-defaults.json";
+export const ROLE_DEFAULTS_RELATIVE_PATH = join(".pi", ROLE_DEFAULTS_FILENAME);
+
+// Pi-en mounts the selected project root read-write at this sandbox path.
+export const SANDBOX_PROJECT_ROOT = "/workspace";
+
+export const ROLE_DEFAULTS_STATUS = Object.freeze({
+  OK: "ok",
+  MISSING: "missing",
+  MALFORMED: "malformed",
+  UNSUPPORTED_VERSION: "unsupported-version",
+  UNREADABLE: "unreadable",
+});
+
+const defaultFs = {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  readlinkSync,
+  realpathSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+};
+
+// `options.fs` is an internal seam used by tests to inject deterministic
+// filesystem failures. Production callers should omit it.
+function resolveFs(options = {}) {
+  return { ...defaultFs, ...(options.fs ?? {}) };
+}
+
+function normalizePath(path, cwd) {
+  if (!path) return undefined;
+  return isAbsolute(path) ? resolve(path) : resolve(cwd, path);
+}
+
+function isWithin(root, target) {
+  if (target === root) return true;
+  const prefix = root.endsWith(sep) ? root : `${root}${sep}`;
+  return target.startsWith(prefix);
+}
+
+function realpathOrSelf(path, fs) {
+  try {
+    return fs.realpathSync(path);
+  } catch (_error) {
+    return path;
+  }
+}
+
+function findGitWorktreeRoot(cwd, fs) {
+  let current = cwd;
+  while (true) {
+    if (fs.existsSync(join(current, ".git"))) return current;
+    const parent = dirname(current);
+    if (parent === current) return undefined;
+    current = parent;
+  }
+}
+
+/**
+ * Resolve the implementation checkout that owns the role defaults.
+ *
+ * In Pi-en's sandbox the project is mounted at `/workspace`. Outside the
+ * sandbox the Git worktree root of the Pi context directory is used, falling
+ * back to that directory when it is not inside a Git worktree.
+ */
+export function resolveImplementationRoot(options = {}) {
+  const fs = resolveFs(options);
+  const env = options.env ?? process.env;
+
+  if (env.PI_EN_INSIDE_SANDBOX === "1") {
+    return normalizePath(options.sandboxRoot ?? SANDBOX_PROJECT_ROOT);
+  }
+
+  const cwd = normalizePath(options.cwd ?? process.cwd());
+  return findGitWorktreeRoot(cwd, fs) ?? cwd;
+}
+
+function rejectContainment(target) {
+  return {
+    ok: false,
+    diagnostic: `role-manager: role defaults path escapes the project: ${target}`,
+  };
+}
+
+// Walk from the project root down to the target, rejecting any existing path
+// component that is a symlink resolving outside the project. This keeps reads
+// and writes inside the implementation checkout even when `.pi` is replaced
+// with a symlink, including broken symlinks.
+function checkContainedSymlinks(root, target, fs) {
+  const relative = target.slice(root.length).split(sep).filter(Boolean);
+  let current = root;
+
+  for (const part of relative) {
+    current = join(current, part);
+
+    let stats;
+    try {
+      stats = fs.lstatSync(current);
+    } catch (_error) {
+      return { ok: true };
+    }
+
+    if (!stats.isSymbolicLink()) continue;
+
+    let linkTarget;
+    try {
+      linkTarget = fs.readlinkSync(current);
+    } catch (_error) {
+      return rejectContainment(current);
+    }
+
+    const resolvedTarget = isAbsolute(linkTarget)
+      ? linkTarget
+      : resolve(dirname(current), linkTarget);
+    if (!isWithin(root, resolvedTarget)) {
+      return rejectContainment(current);
+    }
+  }
+
+  return { ok: true };
+}
+
+function resolveContainedPath(root, relativePath, fs) {
+  const rootReal = realpathOrSelf(resolve(root), fs);
+  const target = resolve(rootReal, relativePath);
+
+  if (!isWithin(rootReal, target)) return rejectContainment(target);
+
+  const symlinks = checkContainedSymlinks(rootReal, target, fs);
+  if (!symlinks.ok) return symlinks;
+
+  return { ok: true, path: target, root: rootReal };
+}
+
+function malformed(diagnostic) {
+  return { valid: false, status: ROLE_DEFAULTS_STATUS.MALFORMED, diagnostic };
+}
+
+function nonEmptyString(value) {
+  return typeof value === "string" && value.trim().length > 0
+    ? value.trim()
+    : undefined;
+}
+
+/**
+ * Validate an on-disk role defaults value. Returns a clean preset containing
+ * only the persisted fields when the value is valid.
+ */
+export function validateRoleDefaultsPreset(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return malformed("role defaults must be a JSON object");
+  }
+
+  const version = value.version;
+  if (version === undefined || !Number.isInteger(version)) {
+    return malformed('role defaults "version" must be the number 1');
+  }
+  if (version !== ROLE_DEFAULTS_VERSION) {
+    return {
+      valid: false,
+      status: ROLE_DEFAULTS_STATUS.UNSUPPORTED_VERSION,
+      diagnostic: `unsupported role defaults version ${version}; expected ${ROLE_DEFAULTS_VERSION}`,
+    };
+  }
+
+  const provider = nonEmptyString(value.provider);
+  if (!provider) {
+    return malformed('role defaults "provider" must be a non-empty string');
+  }
+
+  const model = nonEmptyString(value.model);
+  if (!model) {
+    return malformed('role defaults "model" must be a non-empty string');
+  }
+
+  const thinking = nonEmptyString(value.thinking);
+  if (!thinking || !THINKING_LEVELS.includes(thinking)) {
+    return malformed(
+      `role defaults "thinking" must be one of ${THINKING_LEVELS.join(", ")}`,
+    );
+  }
+
+  return {
+    valid: true,
+    status: ROLE_DEFAULTS_STATUS.OK,
+    preset: { version: ROLE_DEFAULTS_VERSION, provider, model, thinking },
+  };
+}
+
+/**
+ * Read the stored role defaults.
+ *
+ * Always returns a structured result. `status: "missing"` is quiet; malformed,
+ * unsupported-version, and unreadable results carry a `diagnostic` and never a
+ * usable `preset`. Reading never creates or modifies a file.
+ */
+export function readRoleDefaults(options = {}) {
+  const fs = resolveFs(options);
+  const root = resolveImplementationRoot(options);
+  const lexicalPath = resolve(root, ROLE_DEFAULTS_RELATIVE_PATH);
+
+  const contained = resolveContainedPath(root, ROLE_DEFAULTS_RELATIVE_PATH, fs);
+  if (!contained.ok) {
+    return {
+      status: ROLE_DEFAULTS_STATUS.UNREADABLE,
+      path: lexicalPath,
+      diagnostic: contained.diagnostic,
+    };
+  }
+
+  const path = contained.path;
+  if (!fs.existsSync(path)) {
+    return { status: ROLE_DEFAULTS_STATUS.MISSING, path };
+  }
+
+  let text;
+  try {
+    text = fs.readFileSync(path, "utf8");
+  } catch (error) {
+    return {
+      status: ROLE_DEFAULTS_STATUS.UNREADABLE,
+      path,
+      diagnostic: `could not read role defaults: ${error.message}`,
+    };
+  }
+
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch (error) {
+    return {
+      status: ROLE_DEFAULTS_STATUS.MALFORMED,
+      path,
+      diagnostic: `could not parse role defaults JSON: ${error.message}`,
+    };
+  }
+
+  const validation = validateRoleDefaultsPreset(parsed);
+  if (!validation.valid) {
+    return { status: validation.status, path, diagnostic: validation.diagnostic };
+  }
+
+  return { status: ROLE_DEFAULTS_STATUS.OK, path, preset: validation.preset };
+}
+
+/**
+ * Atomically write the role defaults for the implementation checkout.
+ *
+ * Accepts `{ provider, model, thinking }` (and an optional `version` that must
+ * equal 1). Writes a temporary sibling first and replaces the target with a
+ * rename so a failure cannot truncate an existing preset. Persists only the
+ * versioned contract fields.
+ */
+export function writeRoleDefaults(preset, options = {}) {
+  const fs = resolveFs(options);
+  const root = resolveImplementationRoot(options);
+  const lexicalPath = resolve(root, ROLE_DEFAULTS_RELATIVE_PATH);
+
+  const input = {
+    version: preset?.version ?? ROLE_DEFAULTS_VERSION,
+    provider: preset?.provider,
+    model: preset?.model,
+    thinking: preset?.thinking,
+  };
+  const validation = validateRoleDefaultsPreset(input);
+  if (!validation.valid) {
+    return { ok: false, path: lexicalPath, diagnostic: validation.diagnostic };
+  }
+
+  const contained = resolveContainedPath(root, ROLE_DEFAULTS_RELATIVE_PATH, fs);
+  if (!contained.ok) {
+    return { ok: false, path: lexicalPath, diagnostic: contained.diagnostic };
+  }
+
+  const path = contained.path;
+  const parent = dirname(path);
+
+  try {
+    fs.mkdirSync(parent, { recursive: true });
+  } catch (error) {
+    return {
+      ok: false,
+      path,
+      diagnostic: `could not create role defaults directory: ${error.message}`,
+    };
+  }
+
+  // Re-check after creating the directory so a symlinked `.pi` cannot redirect
+  // the write outside the project.
+  const recheck = resolveContainedPath(root, ROLE_DEFAULTS_RELATIVE_PATH, fs);
+  if (!recheck.ok) {
+    return { ok: false, path, diagnostic: recheck.diagnostic };
+  }
+
+  const tempPath = join(
+    parent,
+    `${ROLE_DEFAULTS_FILENAME}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`,
+  );
+  const content = `${JSON.stringify(validation.preset, null, 2)}\n`;
+
+  try {
+    fs.writeFileSync(tempPath, content, { mode: 0o600 });
+    fs.renameSync(tempPath, path);
+  } catch (error) {
+    try {
+      fs.unlinkSync(tempPath);
+    } catch (_cleanupError) {
+      // The temporary file may not exist; ignore cleanup failures.
+    }
+    return {
+      ok: false,
+      path,
+      diagnostic: `could not write role defaults: ${error.message}`,
+    };
+  }
+
+  return { ok: true, path, preset: validation.preset };
+}
+
+/**
+ * Remove the stored role defaults. Removing a missing file succeeds with
+ * `removed: false`; other removal errors are reported with a diagnostic.
+ */
+export function removeRoleDefaults(options = {}) {
+  const fs = resolveFs(options);
+  const root = resolveImplementationRoot(options);
+  const lexicalPath = resolve(root, ROLE_DEFAULTS_RELATIVE_PATH);
+
+  const contained = resolveContainedPath(root, ROLE_DEFAULTS_RELATIVE_PATH, fs);
+  if (!contained.ok) {
+    return { ok: false, path: lexicalPath, diagnostic: contained.diagnostic };
+  }
+
+  const path = contained.path;
+  if (!fs.existsSync(path)) {
+    return { ok: true, path, removed: false };
+  }
+
+  try {
+    fs.unlinkSync(path);
+  } catch (error) {
+    return {
+      ok: false,
+      path,
+      diagnostic: `could not remove role defaults: ${error.message}`,
+    };
+  }
+
+  return { ok: true, path, removed: true };
+}
