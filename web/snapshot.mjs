@@ -10,6 +10,7 @@ const issueDirectories = new Map([
   ['open', ['open', 'claimed']], ['blocked', ['blocked']],
   ['done', ['done']], ['closed', ['closed']],
 ]);
+const issueFlagKeys = ['reviewed', 'verified', 'verification_blocked'];
 const idPattern = /^[a-z0-9][a-z0-9._-]*$/i;
 const generatedIdPattern = /^[A-Z0-9]+-[A-Z0-9]{1,4}-[0-9]{8}-[0-9]{6}-[0-9]{3}$/;
 const repoPattern = /^[a-z][a-z0-9._-]*[a-z0-9]$/;
@@ -101,40 +102,58 @@ const sequenceItems = (node) => isSeq(node) ? node.items : [];
 
 function preserveText(node, { allowNullLabel = false } = {}) {
   if (!isScalar(node) || node.type !== 'PLAIN') return;
-  // The writer can emit unquoted names such as 0007, true, or null. Treat
-  // null as a label only for ref names; blank and ~ remain null.
+  // Writers can emit labels such as 0007, true, or null without quotes.
+  // Only treat null as a label where allowed; blank and ~ remain null.
   if (typeof node.value === 'number' || typeof node.value === 'boolean' ||
       (allowNullLabel && node.value === null && /^(?:null|Null|NULL)$/.test(node.source))) {
     node.value = node.source;
   }
 }
 
-function preserveTextFields(map, ...keys) {
-  for (const key of keys) preserveText(mapField(map, key));
+function preserveTextFields(map, keys, options) {
+  for (const key of keys) preserveText(mapField(map, key), options);
 }
 
 function preserveCoordText(root) {
-  // Only names/labels/IDs, not flags or numeric metadata like render_order.
-  preserveTextFields(root, 'id', 'type', 'title', 'owner', 'category', 'status', 'project',
-    'item_key', 'repo_id', 'requirement_key', 'testability_note');
+  // Allow the literal null only in label positions where writers can emit
+  // it as text. Optional metadata, including roles and owners, stays null.
+  const labels = { allowNullLabel: true };
+  preserveTextFields(root, ['id', 'type', 'title', 'owner', 'category', 'status', 'testability_note']);
+  preserveTextFields(root, ['project', 'repo_id', 'requirement_key'], labels);
+  const itemKey = mapField(root, 'item_key');
+  // Generated item keys are uppercase; a legacy `item_key: null` is unset.
+  preserveText(itemKey, { allowNullLabel: itemKey?.source === 'NULL' });
   for (const key of ['related', 'aliases', 'remotes', 'domain_generated_files']) {
-    for (const node of sequenceItems(mapField(root, key))) preserveText(node);
+    for (const node of sequenceItems(mapField(root, key))) preserveText(node, labels);
   }
-  preserveTextFields(mapField(root, 'current'), 'event', 'message');
+  preserveTextFields(mapField(root, 'current'), ['event', 'message']);
   for (const event of sequenceItems(mapField(root, 'events'))) {
-    preserveTextFields(event, 'id', 'type', 'at', 'message', 'owner');
-    preserveTextFields(mapField(event, 'actor'), 'id', 'role');
+    preserveTextFields(event, ['id', 'type', 'at', 'message', 'owner']);
+    const actor = mapField(event, 'actor');
+    preserveTextFields(actor, ['id'], labels);
+    preserveTextFields(actor, ['role']);
     for (const ref of sequenceItems(mapField(event, 'implementation_refs'))) {
-      for (const key of ['repo', 'branch']) {
-        preserveText(mapField(ref, key), { allowNullLabel: true });
-      }
-      preserveTextFields(ref, 'commit');
+      preserveTextFields(ref, ['repo', 'branch'], labels);
+      preserveTextFields(ref, ['commit']);
     }
   }
-  for (const message of sequenceItems(mapField(root, 'messages'))) preserveTextFields(message, 'id', 'event');
+  for (const message of sequenceItems(mapField(root, 'messages'))) preserveTextFields(message, ['id', 'event']);
 }
 
-function parseRecord(bytes, markdown) {
+function issueFlagSpelling(node, key, yaml) {
+  if (node == null || (isScalar(node) && node.value === null)) return null;
+  // Preserve the single-line spelling that the CLI examines rather than
+  // YAML's decoded value (e.g. 01 and 1e0 both decode to 1).
+  // An empty string represents an unsupported spelling, not a missing flag.
+  if (!isScalar(node) || node.comment != null) return '';
+  const [start, end] = node.range;
+  const lineStart = yaml.lastIndexOf('\n', start - 1) + 1;
+  if (yaml.slice(lineStart, start).trimEnd() !== `${key}:`) return '';
+  const spelling = yaml.slice(start, end);
+  return node.type === 'QUOTE_SINGLE' || node.type === 'QUOTE_DOUBLE' ? spelling.slice(1, -1) : spelling;
+}
+
+function parseRecord(bytes, { markdown, issue = false }) {
   let text;
   try {
     text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
@@ -162,6 +181,9 @@ function parseRecord(bytes, markdown) {
     });
     preserveCoordText(doc.contents);
     data = doc.toJS({ maxAliasCount: 0 });
+    if (issue) {
+      for (const key of issueFlagKeys) data[key] = issueFlagSpelling(mapField(doc.contents, key), key, yaml);
+    }
   } catch (error) {
     if (error instanceof InvalidRecord) throw error;
     throw new InvalidRecord('Invalid or excessively nested YAML');
@@ -202,10 +224,9 @@ function canonicalType(type) {
   return Object.hasOwn(aliases, key) ? aliases[key] : key;
 }
 
-function issueFlag(value) {
-  if (value == null) return false;
-  requireRecord(['string', 'boolean', 'number'].includes(typeof value), 'Invalid issue flag');
-  const flag = String(value).toLowerCase();
+function issueFlag(spelling) {
+  if (spelling === null) return false;
+  const flag = spelling.toLowerCase();
   if (['true', 'yes', '1'].includes(flag)) return true;
   requireRecord(['false', 'no', '0'].includes(flag), 'Invalid issue flag');
   return false;
@@ -272,7 +293,7 @@ function makeItem(data, id, path, { stem, repoId, types, states }) {
   item.title = data.title || /^# (.+)$/m.exec(data.body ?? '')?.[1] || '(untitled)';
   if (states) {
     requireRecord(states.includes(status.toLowerCase()), 'Issue status does not match its directory');
-    for (const key of ['reviewed', 'verified', 'verification_blocked']) item[key] = issueFlag(data[key]);
+    for (const key of issueFlagKeys) item[key] = issueFlag(data[key]);
   }
   return item;
 }
@@ -303,7 +324,7 @@ export async function loadSnapshot(coordDir) {
   const tree = await git(['ls-tree', '-rlz', '--full-tree', commit, '--', ...roots], 8 * 1024 * 1024);
   const entries = treeEntries(tree);
   await readRecords(git, entries.filter(({ path }) => manifestKind(path)), warnings, ({ path }, bytes) => {
-    const data = parseRecord(bytes, true);
+    const data = parseRecord(bytes, { markdown: true });
     requireRecord(data.item_key == null || nonempty(data.item_key), 'Invalid manifest item key');
     if (path === 'PROJECT.md') {
       requireRecord(nonempty(data.project), 'Missing or invalid domain project');
@@ -329,7 +350,7 @@ export async function loadSnapshot(coordDir) {
   });
   const seen = new Map();
   await readRecords(git, candidates, warnings, ({ path, location }, bytes) => {
-    const data = parseRecord(bytes, path.endsWith('.md'));
+    const data = parseRecord(bytes, { markdown: path.endsWith('.md'), issue: Boolean(location.states) });
     const id = data.id ?? (data.schema == null ? location.stem : undefined);
     requireRecord(isId(id), 'Missing or invalid item ID');
     if (seen.has(id)) {

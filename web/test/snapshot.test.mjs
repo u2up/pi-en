@@ -161,6 +161,75 @@ test('loads the committed two-repo registry and agrees with CLI list and show', 
   assert.equal(f.git('rev-parse', 'HEAD'), commit);
 });
 
+test('preserves writer-emitted null repo and actor identifiers without changing nullable fields', async (t) => {
+  const f = fixture(t);
+  f.write('PROJECT.md', '---\nproject: snapshot-domain\nitem_key: null\n---\n');
+  coord(f.dir, 'repo', 'add', 'alpha');
+  coord(f.dir, 'repo', 'add', 'null');
+  const repoIssue = 'issue-in-null-repo';
+  const actorIssue = 'issue-by-null-actor';
+  const repoPath = coord(f.dir, 'new', '--repo-id', 'null', '--agent-id', 'dev',
+    '--id', repoIssue, 'Issue in null repo').trim();
+  const actorPath = coord(f.dir, 'new', '--repo-id', 'alpha', '--agent-id', 'null', '--role', '',
+    '--id', actorIssue, 'Issue by null actor').trim();
+  f.commit();
+
+  const load = await loadSnapshot(f.dir);
+  const listed = coord(f.dir, 'list', 'issues', '--all-repos').trim().split('\n').sort();
+  assert.deepEqual(rows([...load.items.values()], true), listed);
+  assert.deepEqual(load.warnings, []);
+  assert.equal(load.domain.item_key, null);
+  assert.deepEqual([...load.repos.keys()], ['alpha', 'null']);
+  const repo = load.repos.get('null');
+  assert.equal(repo.repo_id, 'null');
+  assert.equal(repo.project, 'null');
+  assert.equal(repo.item_key, 'NULL');
+  assert.equal(repo.status, 'active');
+  assert.equal(load.items.get(repoIssue).repoId, 'null');
+  assert.equal(load.items.get(repoIssue).project, 'null');
+  const shown = coord(f.dir, 'show', actorIssue);
+  assert.match(shown, /^      id: null$/m);
+  assert.deepEqual(load.items.get(actorIssue).events[0].actor, { id: 'null', role: null });
+  assert.equal(load.items.get(actorIssue).owner, null);
+  assert.equal(load.items.get(actorIssue).testability_note, null);
+  assert.equal(load.items.get(actorIssue).done, null);
+  for (const [id, path] of [[repoIssue, repoPath], [actorIssue, actorPath]]) {
+    assert.equal(load.items.get(id).path, path);
+    assert.equal(coord(f.dir, 'show', '--path', id).trim(), path);
+  }
+});
+
+test('validates issue flags before YAML can normalize their spellings', async (t) => {
+  const f = fixture(t);
+  seed(f);
+  const goodPath = 'repos/beta/issues/done/supported-flags.yaml';
+  f.write(goodPath, issue('supported-flags', 'Supported flag spellings', 'done') +
+    'reviewed: 1\nverified: "YeS"\nverification_blocked: No\n');
+  const invalidFlags = [
+    ['reviewed', '01'], ['verified', '+1'], ['verification_blocked', '1e0'],
+    ['reviewed', '1.0'], ['reviewed', '0x1'], ['reviewed', '"\\x31"'],
+    ['reviewed', 'true # not a CLI flag'], ['reviewed', '\n  true'],
+  ];
+  const warnings = invalidFlags.map(([key, value], i) => {
+    const id = `unsupported-flag-${i + 1}`;
+    const path = `repos/beta/issues/done/${id}.yaml`;
+    f.write(path, issue(id, 'Unsupported flag spelling', 'done') + `${key}: ${value}\n`);
+    return { path, reason: 'Invalid issue flag' };
+  });
+  f.commit();
+
+  const listed = coord(f.dir, 'list', 'issues', 'done', '--all-repos');
+  assert.match(listed, /^beta\tsupported-flags\t.*\(reviewed:true, verified:true\)$/m);
+  assert.match(listed, /^beta\tunsupported-flag-1\t.*\(reviewed:false, verified:false\)$/m);
+  const load = await loadSnapshot(f.dir);
+  const supported = load.items.get('supported-flags');
+  assert.equal(supported.reviewed, true);
+  assert.equal(supported.verified, true);
+  assert.equal(supported.verification_blocked, false);
+  assert.deepEqual(load.warnings, warnings);
+  assert.equal(load.items.size, 9);
+});
+
 test('rejects missing implementation ref names and null commit IDs', async (t) => {
   const f = fixture(t);
   seed(f);
