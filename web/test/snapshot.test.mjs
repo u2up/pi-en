@@ -473,6 +473,28 @@ test('excludes worktree changes, symlinks, gitlinks and unsupported paths', asyn
   assert.equal(f.git('rev-parse', 'HEAD'), commit);
 });
 
+test('ignored tree entries do not spend the supported-path enumeration budget', async (t) => {
+  const f = fixture(t);
+  seed(f);
+  f.commit();
+  const before = await loadSnapshot(f.dir);
+  const oid = f.git('rev-parse', `HEAD:${notePath}`);
+  const addEntries = (count, path) => {
+    // Populate the index with a shared blob so no large worktree is needed.
+    const index = Array.from({ length: count }, (_, i) => `100644 ${oid}\t${path(i)}\0`).join('');
+    execFileSync(realGit, ['update-index', '-z', '--index-info'], { cwd: f.dir, input: index });
+    f.git('commit', '-qm', 'Add committed paths');
+  };
+  for (const prefix of ['repos/alpha/archived/', 'notes/']) {
+    // Each group alone exceeds the old 8 MiB tree output limit.
+    addEntries(33_000, (i) => `${prefix}${'x'.repeat(210)}-${i}.txt`);
+    const after = await loadSnapshot(f.dir);
+    assert.deepEqual(after, { ...before, commit: f.git('rev-parse', 'HEAD') });
+  }
+  addEntries(10_001, (i) => `notes/supported-${i}.yaml`);
+  await assert.rejects(loadSnapshot(f.dir), /exceeds the record count limit/);
+});
+
 test('ignores missing blobs outside supported paths in a sparse partial clone', async (t) => {
   const f = fixture(t);
   seed(f);
@@ -768,13 +790,20 @@ test('snapshot compatibility matrix against coordination writers and candidate g
     ['note', 'note', ['--status', '0007', '--priority', '0007']],
   ];
   const modern = Object.fromEntries(kinds.map(([key, type, options]) => [key, create(type, options)]));
-  const imports = ['0007', 'true', 'NuLl', '[draft]', '{phase: draft}', 'draft #12', 'draft', '#13', 'legacy:handoff']
+  const imports = ['0007', 'true', 'NuLl', '[draft]', '{phase: draft}', 'draft #12', 'draft', '#13', 'legacy:handoff', '|-', '>+']
     .map((id) => create('todo', ['--id', id], `Import ${id}`));
+  const claimed = ['null', 'NULL'].map((agent) => [agent, create('issue', ['--repo-id', 'alpha'], `Claim by ${agent}`)]);
+  const unassigned = create('issue', ['--repo-id', 'alpha'], 'No claim event yet');
+  f.write(unassigned.path, changeField(unassigned.text, 'status', 'claimed'));
+  checkCandidate(f.dir, unassigned.path);
   const open = create('issue', ['--repo-id', 'beta'], 'Writer lifecycle issue');
-  const lifecycle = (command, ...args) => coord(f.dir, command, '--repo-id', 'beta', '--agent-id', 'dev',
+  const lifecycle = (command, ...args) => coord(f.dir, command, '--repo-id', 'beta', '--agent-id', command === 'claim' ? 'null' : 'dev',
     '--role', 'developer', '--no-pull', '--no-push', ...args, open.id).trim().split('\n').at(-1);
   const evidence = [...refs, ...['{draft}', '#topic'].map((branch) => ({ repo: 'beta', branch, commit: 'd'.repeat(40) }))];
   f.commit();
+  for (const [agent, { id }] of claimed) {
+    coord(f.dir, 'claim', '--repo-id', 'alpha', '--agent-id', agent, '--role', 'developer', '--no-pull', '--no-push', id);
+  }
   lifecycle('claim');
   lifecycle('done', ...evidence.flatMap(({ repo, branch, commit }) => ['--implementation-ref', `${repo}:${branch}@${commit}`]));
   lifecycle('review');
@@ -803,7 +832,7 @@ test('snapshot compatibility matrix against coordination writers and candidate g
   await t.test('writer output, import IDs, evidence labels and legacy records agree with list/show', () => {
     assert.equal(valid.commit, goodCommit);
     assert.deepEqual(valid.warnings, []);
-    assert.equal(valid.items.size, Object.keys(modern).length + imports.length + legacy.length + 1);
+    assert.equal(valid.items.size, Object.keys(modern).length + imports.length + legacy.length + claimed.length + 2);
     assert.deepEqual([...valid.repos.keys()], ['alpha', 'beta']);
     assertCliParity(f.dir, valid);
     for (const [key, type] of kinds) assert.equal(valid.items.get(modern[key].id).type, type);
@@ -814,6 +843,8 @@ test('snapshot compatibility matrix against coordination writers and candidate g
     const opened = valid.items.get(modern.issue.id);
     assert.deepEqual(opened.events[0].actor, { id: 'null', role: '0007' });
     assert.equal(opened.owner, null);
+    assert.equal(opened.done, null);
+    assert.equal(opened.events[0].owner, undefined);
     assert.equal(valid.items.get(modern.frq.id).requirement_key, '0007');
     assert.equal(valid.items.get(modern.qrq.id).requirement_key, 'null');
     assert.equal(valid.items.get(modern.note.id).priority, '0007');
@@ -835,6 +866,22 @@ test('snapshot compatibility matrix against coordination writers and candidate g
     assert.deepEqual(closed.events.find(({ type }) => type === 'done').implementation_refs, evidence);
   });
 
+  await t.test('only claim evidence recovers null-like ownership', () => {
+    for (const [agent, { id, path }] of claimed) {
+      const item = valid.items.get(id);
+      assert.match(read(path), new RegExp(`^owner: ${agent}$`, 'm'));
+      assert.match(read(path), new RegExp(`^    owner: ${agent}$`, 'm'));
+      assert.equal(item.status, 'claimed');
+      assert.equal(item.events.at(-1).actor.id, agent);
+      assert.equal(item.events.at(-1).owner, agent);
+      assert.equal(item.owner, agent);
+    }
+    assert.equal(valid.items.get(unassigned.id).owner, null);
+    assert.equal(valid.items.get(unassigned.id).events[0].actor.id, 'null');
+    assert.equal(valid.items.get(modern.closed.id).events.find(({ type }) => type === 'claimed').owner, 'null');
+    assert.equal(valid.items.get(modern.closed.id).owner, 'dev');
+  });
+
   // Each negative starts from the same valid writer file for its type.
   // The diagnostic column is set only where the Bash guard defines the rule;
   // false marks deliberate reader-only validation that the guard accepts.
@@ -848,6 +895,8 @@ test('snapshot compatibility matrix against coordination writers and candidate g
     ['id blank without schema', 'todo', { id: '', schema: null }, missingId, /missing id/],
     ['id is an uncorroborated sequence', 'todo', { id: '[not-an-import]' }, missingId, false],
     ['id is an uncorroborated mapping', 'todo', { id: '{phase: draft}' }, missingId, false],
+    ['id is an uncorroborated block indicator', 'todo', { id: '|-' }, missingId, false],
+    ['id is a block with content', 'todo', { id: '|-\n  not-an-import' }, missingId, false],
     ['generated ID in wrong filename', 'todo', { id: 'SNAP-TODO-20261219-130009-999' }, 'Item ID does not match its filename', false],
     ['legacy ID in generated filename', 'todo', { id: 'not-the-filename' }, 'Item ID does not match its filename', false],
     ['type missing', 'todo', { type: null }, wrongType, /missing type/],
@@ -924,6 +973,15 @@ test('snapshot compatibility matrix against coordination writers and candidate g
       checkCandidate(f.dir, path, diagnostic);
       expected.set(path, { reason, label: `${key}: ${label}` });
     }
+    for (const key of ['frq', 'qrq', 'crq', 'todo']) {
+      const baseline = modern[key];
+      const id = baseline.id.replace(/\d{3}$/, '999');
+      const path = baseline.path.replace(baseline.id, id).replace(/\.yaml$/, '.md');
+      const text = changeField(changeField(baseline.text, 'id', id), 'body', null);
+      f.write(path, `---\n${text}---\n# Private invalid fixture text outside frontmatter\n`);
+      checkCandidate(f.dir, path, /non-empty top-level body/);
+      expected.set(path, { reason: 'Requirement or TODO must have a nonempty body', label: `${key}: Markdown fallback is legacy-only` });
+    }
     // Even when IDs came from the writer, two claimants are ambiguous.
     const duplicate = imports.find(({ id }) => id === '[draft]');
     const duplicatePath = 'todos/duplicate-slug.yaml';
@@ -969,7 +1027,7 @@ case "$1" in
     "$SNAPSHOT_REAL_GIT" update-ref HEAD "$SNAPSHOT_NEXT" "$SNAPSHOT_OLD"
     ;;
   ls-tree)
-    [[ "$# $2 $3 $4 $5" == "11 -rz --full-tree $SNAPSHOT_OLD --" ]]
+    [[ "$2 $3 $4 $5" == "-z --full-tree $SNAPSHOT_OLD --" ]]
     exec "$SNAPSHOT_REAL_GIT" "$@"
     ;;
   cat-file)
@@ -1000,9 +1058,15 @@ esac
   assert.equal(load.items.get('legacy-note').title, 'Legacy note');
   const calls = readFileSync(wrapperEnv.SNAPSHOT_GIT_LOG, 'utf8').trim().split('\n');
   assert.deepEqual(calls.map((line) => line.split('\t').slice(3, 5)), [
-    ['rev-parse', '--verify'], ['ls-tree', '-rz'],
+    ['rev-parse', '--verify'], ['ls-tree', '-z'], ['ls-tree', '-z'],
+    ['cat-file', '--batch-check'], ['cat-file', '--batch'], ['ls-tree', '-z'],
     ['cat-file', '--batch-check'], ['cat-file', '--batch'],
-    ['cat-file', '--batch-check'], ['cat-file', '--batch'],
+  ]);
+  assert.deepEqual(calls.map((line) => line.trimEnd().split('\t')).filter((args) => args[3] === 'ls-tree')
+    .map((args) => args.slice(8)), [
+    ['repos/'], ['PROJECT.md', 'repos/alpha/REPO.md', 'repos/beta/REPO.md'],
+    ['requirements/', 'decisions/', 'notes/', 'todos/',
+      ...['alpha', 'beta'].flatMap((repo) => ['open', 'blocked', 'done', 'closed'].map((state) => `repos/${repo}/issues/${state}/`))],
   ]);
   const reloaded = await loadSnapshot(f.dir);
   assert.equal(reloaded.commit, next);

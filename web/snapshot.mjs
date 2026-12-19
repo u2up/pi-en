@@ -1,7 +1,6 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { isAlias, isMap, isScalar, isSeq, parseDocument, visit } from 'yaml';
 
-const roots = ['PROJECT.md', 'repos', 'requirements', 'decisions', 'notes', 'todos'];
 const catalogTypes = new Map([
   ['requirements', ['functional-requirement', 'quality-requirement', 'constraint-requirement']],
   ['decisions', ['decision']], ['notes', ['note']], ['todos', ['todo']],
@@ -25,6 +24,8 @@ const implementationCommitPattern = /^[a-f0-9]{40}$/i;
 const recordBytes = 256 * 1024;
 const batchBytes = 32 * 1024 * 1024;
 const recordCount = 10_000;
+const treeBytes = 8 * 1024 * 1024;
+const gitTimeout = 30_000;
 
 function gitReader(cwd) {
   const env = { ...process.env, GIT_NO_LAZY_FETCH: '1', GIT_ALLOW_PROTOCOL: '' };
@@ -32,33 +33,68 @@ function gitReader(cwd) {
   for (const key of ['GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES']) {
     delete env[key];
   }
-  return (args, maxBuffer, input) => new Promise((resolve, reject) => {
-    const child = execFile('git', ['--git-dir=.git', '--no-replace-objects', '--no-optional-locks', ...args], {
-      cwd, env, maxBuffer, encoding: 'buffer', timeout: 30_000,
-    }, (error, stdout) => {
-      if (error) reject(new Error(`Unable to read coordination snapshot with git ${args[0]}`));
-      else resolve(stdout);
-    });
-    // Git may exit early on a failed read; the callback and batch framing
-    // below check the actual result rather than relying on stdin completion.
-    child.stdin.on('error', () => {});
-    child.stdin.end(input);
-  });
+  const argv = (...args) => ['--git-dir=.git', '--no-replace-objects', '--no-optional-locks', ...args];
+  return {
+    read: (args, maxBuffer, input) => new Promise((resolve, reject) => {
+      const child = execFile('git', argv(...args), {
+        cwd, env, maxBuffer, encoding: 'buffer', timeout: gitTimeout,
+      }, (error, stdout) => {
+        if (error) reject(new Error(`Unable to read coordination snapshot with git ${args[0]}`));
+        else resolve(stdout);
+      });
+      // Git may exit early. The callback and batch framing check the result.
+      child.stdin.on('error', () => {});
+      child.stdin.end(input);
+    }),
+    list: (commit, paths) => spawn('git', argv('ls-tree', '-z', '--full-tree', commit, '--', ...paths), {
+      cwd, env, stdio: ['ignore', 'pipe', 'ignore'], signal: AbortSignal.timeout(gitTimeout),
+    }),
+  };
 }
 
-function treeEntries(tree) {
+async function treeEntries(list, commit, paths, select) {
   const entries = [];
-  for (const line of tree.toString('utf8').split('\0')) {
-    if (!line) continue;
-    const tab = line.indexOf('\t');
-    const path = line.slice(tab + 1);
-    const [mode, type, oid] = line.slice(0, tab).split(' ');
-    if (!['100644', '100755'].includes(mode) || type !== 'blob' || path.includes('\ufffd')) continue;
-    if (!oidPattern.test(oid)) throw new Error('Invalid coordination Git tree entry');
-    entries.push({ path, oid });
+  let bytes = 0;
+  // Use only exact files and shallow directory pathspecs. Git ls-tree does
+  // not support glob pathspecs; filter the emitted children before buffering
+  // them so unsupported filenames cannot exhaust the result budget either.
+  const pathBatch = 128;
+  for (let i = 0; i < paths.length; i += pathBatch) {
+    const child = list(commit, paths.slice(i, i + pathBatch));
+    const closed = new Promise((resolve) => child.once('close', resolve));
+    child.on('error', () => {}); // Spawn failure or timeout also closes with a nonzero status.
+    let pending = Buffer.alloc(0);
+    try {
+      for await (const chunk of child.stdout) {
+        const output = pending.length ? Buffer.concat([pending, chunk]) : chunk;
+        let start = 0;
+        for (let end; (end = output.indexOf(0, start)) !== -1; start = end + 1) {
+          const line = output.toString('utf8', start, end);
+          const tab = line.indexOf('\t');
+          const path = line.slice(tab + 1);
+          if (tab < 0 || path.includes('\ufffd')) continue;
+          const [mode, type, oid] = line.slice(0, tab).split(' ');
+          const entry = select({ path, mode, type, oid });
+          if (entry === undefined) continue;
+          if (!oidPattern.test(oid)) throw new Error('Invalid coordination Git tree entry');
+          bytes += end - start + 1;
+          if (bytes > treeBytes) throw new Error('Coordination snapshot exceeds the tree listing limit');
+          if (entries.length >= recordCount) throw new Error('Coordination snapshot exceeds the record count limit');
+          entries.push(entry);
+        }
+        pending = output.subarray(start);
+        if (pending.length > treeBytes) throw new Error('Invalid coordination Git tree entry');
+      }
+      if ((await closed) !== 0 || pending.length) throw new Error('Unable to read coordination snapshot with git ls-tree');
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) child.kill();
+      await closed;
+    }
   }
   return entries;
 }
+
+const ordinaryBlob = ({ type, mode }) => type === 'blob' && (mode === '100644' || mode === '100755');
 
 const blobRequests = (entries) => entries.map(({ oid }) => `${oid}\n`).join('');
 
@@ -138,8 +174,8 @@ function preserveTextFields(map, keys, options) {
 }
 
 function preserveCoordText(root) {
-  // Allow the literal null only in label positions where writers can emit
-  // it as text. Optional metadata, including roles and owners, stays null.
+  // Allow the literal null only where the writer output identifies a label.
+  // Optional metadata stays null unless a claim corroborates the owner.
   const labels = { allowNullLabel: true };
   preserveTextFields(root, ['id', 'type', 'title', 'owner', 'category', 'status', 'priority', 'testability_note']);
   preserveTextFields(root, ['project', 'repo_id', 'requirement_key'], labels);
@@ -150,15 +186,27 @@ function preserveCoordText(root) {
     for (const node of sequenceItems(mapField(root, key))) preserveText(node, labels);
   }
   preserveTextFields(mapField(root, 'current'), ['event', 'message']);
+  let claimedOwner;
   for (const event of sequenceItems(mapField(root, 'events'))) {
     preserveTextFields(event, ['id', 'type', 'at', 'message', 'owner']);
     const actor = mapField(event, 'actor');
     preserveTextFields(actor, ['id'], labels);
     preserveTextFields(actor, ['role']);
+    if (mapField(event, 'type')?.value === 'claimed') {
+      const owner = mapField(event, 'owner');
+      const actorId = mapField(actor, 'id')?.value;
+      // The claim writer emits the same agent in actor.id and owner.
+      preserveText(owner, { allowNullLabel: actorId === owner?.source });
+      claimedOwner = owner?.value === actorId ? actorId : undefined;
+    }
     for (const ref of sequenceItems(mapField(event, 'implementation_refs'))) {
       preserveTextFields(ref, ['repo', 'branch'], labels);
       preserveTextFields(ref, ['commit']);
     }
+  }
+  if (mapField(root, 'status')?.value === 'claimed') {
+    const owner = mapField(root, 'owner');
+    preserveText(owner, { allowNullLabel: claimedOwner === owner?.source });
   }
   for (const message of sequenceItems(mapField(root, 'messages'))) preserveTextFields(message, ['id', 'event']);
 }
@@ -167,16 +215,21 @@ function preserveLiteralItemId(root, yaml, stem) {
   const node = mapField(root, 'id');
   const plainWithComment = isScalar(node) && node.type === 'PLAIN' && node.comment != null;
   const flowCollection = (isSeq(node) || isMap(node)) && node.flow;
-  if (!plainWithComment && !flowCollection) return;
+  const blockScalar = isScalar(node) && (node.type === 'BLOCK_LITERAL' || node.type === 'BLOCK_FOLDED');
+  if (!plainWithComment && !flowCollection && !blockScalar) return;
   const [start, end] = node.range;
   const lineStart = yaml.lastIndexOf('\n', start - 1) + 1;
   const newline = yaml.indexOf('\n', start);
   const lineEnd = newline < 0 ? yaml.length : newline;
-  // coord-new writes literal `id: ${id}`. A comment or flow collection is
-  // part of the ID only when the complete writer line matches the filename.
-  if (end <= lineEnd && (!plainWithComment || /^[ \t]*#/.test(yaml.slice(end, lineEnd))) &&
+  // coord-new writes literal `id: ${id}`. Only recover a YAML-looking
+  // token when the entire writer line matches the filename and the value
+  // stays on that line (the block header range includes its newline).
+  if (end <= (blockScalar && newline >= 0 ? lineEnd + 1 : lineEnd) &&
+      (!plainWithComment || /^[ \t]*#/.test(yaml.slice(end, lineEnd))) &&
       yaml.slice(lineStart, lineEnd).replace(/\r$/, '') === `id: ${stem}`) {
     root.set('id', stem);
+  } else {
+    requireRecord(!blockScalar, 'Missing or invalid item ID');
   }
 }
 
@@ -233,17 +286,17 @@ function parseRecord(bytes, { markdown, issue = false, stem }) {
     if (error instanceof InvalidRecord) throw error;
     throw new InvalidRecord('Invalid or excessively nested YAML');
   }
-  if (body !== undefined) data.body ??= body;
+  // Manifests use Markdown after the frontmatter. Item types decide whether
+  // that content can supply their body after identifying the record format.
+  if (stem === undefined && body !== undefined) data.body ??= body;
   requireRecord(data.body == null || isString(data.body), 'Invalid record body');
-  return { data, testable };
+  return { data, testable, markdownBody: body };
 }
 
-function manifestKind(path) {
-  if (path === 'PROJECT.md') return 'domain';
-  const [root, repoId = '', file, ...rest] = path.split('/');
-  if (root === 'repos' && repoPattern.test(repoId) && !repoId.includes('..') && file === 'REPO.md' && !rest.length) {
-    return 'repo';
-  }
+function repositoryDirectory({ path, mode, type }) {
+  if (type !== 'tree' || mode !== '040000') return;
+  const repoId = path.slice('repos/'.length);
+  if (path.startsWith('repos/') && repoPattern.test(repoId) && !repoId.includes('..')) return repoId;
 }
 
 function itemLocation(path, repos) {
@@ -343,7 +396,7 @@ function validateHistory(item, requiresHistory) {
   }
 }
 
-function makeItem(data, id, path, { stem, repoId, types, states }, testableSpelling) {
+function makeItem({ data, testable: testableSpelling, markdownBody }, id, path, { stem, repoId, types, states }) {
   const code = generatedIdPattern.exec(id)?.[1];
   const generated = code !== undefined;
   requireRecord(id === stem || (!generated && !generatedIdPattern.test(stem)), 'Item ID does not match its filename');
@@ -359,8 +412,7 @@ function makeItem(data, id, path, { stem, repoId, types, states }, testableSpell
   requireRecord(['title', 'owner', 'category'].every((key) => data[key] == null || isString(data[key])), 'Invalid item text metadata');
   requireRecord(data.related == null || (Array.isArray(data.related) && data.related.every(isItemId)), 'Invalid related item IDs');
   if (type === 'todo' || type.endsWith('-requirement')) {
-    // parseRecord also supplies the body of legacy Markdown items.
-    requireRecord(nonempty(data.body), 'Requirement or TODO must have a nonempty body');
+    requireRecord(nonempty(data.body ?? (generated ? undefined : markdownBody)), 'Requirement or TODO must have a nonempty body');
     requireRecord(!['current', 'events', 'messages'].some((key) => Object.hasOwn(data, key)),
       'Requirement or TODO must not contain workflow history');
   } else {
@@ -368,7 +420,8 @@ function makeItem(data, id, path, { stem, repoId, types, states }, testableSpell
   }
   const status = data.status ?? 'unknown';
   const item = { ...data, id, type, status, repoId, path };
-  item.title = data.title || /^# (.+)$/m.exec(data.body ?? '')?.[1] || '(untitled)';
+  if (markdownBody !== undefined) item.body ??= markdownBody;
+  item.title = data.title || /^# (.+)$/m.exec(item.body ?? '')?.[1] || '(untitled)';
   if (states) {
     requireRecord(states.includes(status), 'Issue status does not match its directory');
     for (const key of issueFlagKeys) item[key] = coordinationFlag(data[key], 'Invalid issue flag') ?? false;
@@ -387,16 +440,17 @@ function makeItem(data, id, path, { stem, repoId, types, states }, testableSpell
  *
  * Unlike the writer's line-based candidate guard, the reader checks parsed
  * YAML structure, generated filenames and history links, and duplicate IDs.
- * It accepts any nonempty Markdown body string, including legacy frontmatter
- * records, rather than requiring the writer's `|-` layout. Legacy catalogs
- * may omit status; schema-less legacy records may use a filename ID, and
- * legacy history may omit links. Unresolved related-item IDs stay visible.
- * YAML must be bounded and unambiguous: writer spelling is retained for
- * textual labels, and flow/comment-like IDs need filename corroboration.
+ * It accepts any nonempty top-level body string rather than requiring the
+ * writer's `|-` layout. Legacy catalogs may omit status and use the Markdown
+ * after frontmatter as their body. Schema-less legacy records may use a
+ * filename ID, and legacy history may omit links. Unresolved related-item
+ * IDs stay visible. Writer spelling is retained for textual labels; IDs
+ * resembling YAML syntax need filename corroboration, and a null-like
+ * claimed owner needs explicit matching claim evidence.
  */
 export async function loadSnapshot(coordDir) {
   if (!nonempty(coordDir)) throw new Error('A coordination checkout directory is required');
-  const git = gitReader(coordDir);
+  const { read: git, list } = gitReader(coordDir);
   let commit;
   try {
     commit = (await git(['rev-parse', '--verify', 'HEAD^{commit}'], 1024)).toString('ascii').trim();
@@ -409,9 +463,12 @@ export async function loadSnapshot(coordDir) {
   const repos = new Map();
   const items = new Map();
   let domain = null;
-  const tree = await git(['ls-tree', '-rz', '--full-tree', commit, '--', ...roots], 8 * 1024 * 1024);
-  const entries = treeEntries(tree);
-  await readRecords(git, entries.filter(({ path }) => manifestKind(path)), warnings, ({ path }, bytes) => {
+  const repoIds = await treeEntries(list, commit, ['repos/'], repositoryDirectory);
+  const manifestPaths = new Set(['PROJECT.md', ...repoIds.map((id) => `repos/${id}/REPO.md`)]);
+  const manifests = await treeEntries(list, commit, [...manifestPaths], (entry) => {
+    if (ordinaryBlob(entry) && manifestPaths.has(entry.path)) return entry;
+  });
+  await readRecords(git, manifests, warnings, ({ path }, bytes) => {
     const { data } = parseRecord(bytes, { markdown: true });
     requireRecord(data.item_key == null || nonempty(data.item_key), 'Invalid manifest item key');
     if (path === 'PROJECT.md') {
@@ -432,17 +489,20 @@ export async function loadSnapshot(coordDir) {
     warnings.push({ path: 'PROJECT.md', reason: 'Missing domain manifest' });
   }
 
-  const candidates = entries.flatMap((entry) => {
+  const catalogPaths = [...catalogTypes.keys()].map((root) => `${root}/`);
+  const issuePaths = [...repos.keys()].flatMap((id) => [...issueDirectories.keys()].map((state) => `repos/${id}/issues/${state}/`));
+  const candidates = await treeEntries(list, commit, [...catalogPaths, ...issuePaths], (entry) => {
+    if (!ordinaryBlob(entry)) return;
     const location = itemLocation(entry.path, repos);
-    return location ? [{ ...entry, location }] : [];
+    if (location) return { ...entry, location };
   });
   const seen = new Map();
   await readRecords(git, candidates, warnings, ({ path, location }, bytes) => {
-    const { data, testable } = parseRecord(bytes, {
+    const record = parseRecord(bytes, {
       markdown: path.endsWith('.md'), issue: Boolean(location.states), stem: location.stem,
     });
-    const legacyFallback = data.schema == null && !generatedIdPattern.test(location.stem);
-    const id = data.id ?? (legacyFallback ? location.stem : undefined);
+    const legacyFallback = record.data.schema == null && !generatedIdPattern.test(location.stem);
+    const id = record.data.id ?? (legacyFallback ? location.stem : undefined);
     requireRecord(isItemId(id), 'Missing or invalid item ID');
     if (seen.has(id)) {
       items.delete(id);
@@ -452,7 +512,7 @@ export async function loadSnapshot(coordDir) {
       throw new InvalidRecord('Duplicate item ID');
     }
     seen.set(id, path);
-    items.set(id, makeItem(data, id, path, location, testable));
+    items.set(id, makeItem(record, id, path, location));
   });
   return { commit, domain, repos, items, warnings };
 }
