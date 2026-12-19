@@ -74,7 +74,7 @@ Most users start with one of two workflows:
 2. **Flake integration**: add `pi-en` as an input to a project's own flake so
    the team shares the same pinned runtime.
 
-## Shared Pi and Codex entry point
+## Shared Pi, Codex, and Claude Code entry point
 
 `pien` selects Pi by default. Set `PIEN_AGENT` to change that default, or
 use `--agent` for one command. Explicit selection wins over the environment:
@@ -92,35 +92,38 @@ to forward the remaining arguments literally:
 
 ```bash
 pien run --agent codex -- --model YOUR_MODEL "Inspect this repository"
-pien --agent codex -- --help
+pien --agent claude "Inspect this repository"
+pien --agent claude -- --help
 ```
 
-Codex launches directly on the host from the detected implementation Git root
-(or the current directory outside Git), using the installed `codex` command,
-its existing authentication, and its native permission settings. It does not
-enter Pi-en's Bubblewrap sandbox. Install and authenticate Codex separately.
-The low-level `pi-en`, `pi-en-shell`, and `pi-en-bwrap` commands retain their
-existing Pi-specific behavior; use `pien` for agent selection.
+Codex and Claude Code launch directly on the host from the detected
+implementation Git root (or the current directory outside Git), using the
+installed `codex` or `claude` command and its native authentication and
+permissions. **Neither inherits Pi-en's Bubblewrap sandbox, isolated HOME,
+filtered environment, or host-secret isolation.** Install and authenticate
+the native CLI separately. Pi's defaults and the low-level `pi-en`,
+`pi-en-shell`, and `pi-en-bwrap` commands remain unchanged. Use the source
+checkout's `pien` for Claude Code; installer packaging is separate.
 
-| Feature | Pi | Codex |
-|---------|----|-------|
-| `pien coord ...` | Shared | Shared |
-| Agent launch | Existing Pi runtime | Direct host Codex |
-| `--runtime`, `--flake`, `--devshell` | Supported | Not supported |
-| `shell`, `sandbox`, `raw`, `--raw` | Supported | Not supported |
-| `roles serial` | Supported | Not supported |
+| Feature | Pi | Codex | Claude Code |
+|---------|----|-------|-------------|
+| `pien coord ...` | Shared | Shared | Shared |
+| Agent launch | Existing Pi runtime | Direct host Codex | Direct host Claude Code |
+| `--runtime`, `--flake`, `--devshell` | Supported | Not supported | Not supported |
+| `shell`, `sandbox`, `raw`, `--raw` | Supported | Not supported | Not supported |
+| `roles serial` | Supported | Not supported | Not supported |
 
-Unsupported Codex features exit with status 2 before launching a worker or
+Unavailable capabilities exit with status 2 before launching a worker or
 changing coordination state. Unknown agents also exit with status 2; missing
 agent executables exit with status 127. There is no fallback to another agent.
 Standalone coordination and behavior commands are agent-independent. Codex
-BDD integration and automated role execution are not provided in this phase.
-`pien diagnostics` reports the selected agent and current Codex limitations.
+and Claude Code do not provide Pi-en's BDD integration or role automation.
+`pien diagnostics` reports the selected agent and its host-native limits.
 
-### Coordination from either agent
+### Coordination from any agent
 
-The same `pien coord` commands work from Pi, Codex, and a human terminal,
-without either coding agent, Bubblewrap, or Nix installed:
+The same `pien coord` commands work from Pi, Codex, Claude Code, and a human
+terminal. The helpers do not require a coding agent, Bubblewrap, or Nix:
 
 ```bash
 pien coord status
@@ -143,22 +146,23 @@ Give concurrent workers distinct identities. Existing `PI_EN_COORD_*`
 configuration names, ownership rules, event formats, and implementation
 references remain unchanged.
 
-When coordination is attached, the Codex adapter supplies instructions to read
-its `AGENTS.md` and the agent-coordination skill. It prefers a project-owned
+When coordination is attached, both host-native adapters point to its
+`AGENTS.md` and the agent-coordination skill. They prefer a project-owned
 skill in the coordination checkout, falling back to the bundled skill. With
-`PI_EN_COORD_ROLE` set, it supplies the corresponding role guidance, preferring
-`.pi/roles/ROLE.md` in the implementation repository over bundled roles.
-Unknown or invalid roles fail before launch. Only the Markdown role body is
-applicable to Codex; Pi tool lists and thinking settings do not configure it.
+`PI_EN_COORD_ROLE` set, they point to the corresponding role guidance,
+preferring `.pi/roles/ROLE.md` in the implementation repository over bundled
+roles. Unknown or invalid roles fail before launch. Only the Markdown role
+body applies; Pi tool lists and thinking settings do not configure these agents.
 
-This context uses a per-invocation `developer_instructions` configuration
-override. It does not write Codex settings or project instructions, but replaces
-any configured `developer_instructions` value for that invocation. A later
-native `-c developer_instructions=...` argument can override it. Existing
-Codex permission and authentication settings are retained. Git commits and
-synchronization remain subject to Codex's permissions; a writable workspace
-alone does not guarantee permission to update protected Git metadata.
-Launching an agent never automatically claims an issue or updates shared state.
+Codex uses a per-invocation `developer_instructions` override. It replaces
+any configured value for that launch, and a later native
+`-c developer_instructions=...` can override it. Claude Code uses
+`--append-system-prompt`, which adds guidance only for the current invocation.
+A later native prompt flag may supersede or combine with it; check the
+installed Claude Code release before combining flags. Neither adapter writes
+project memory or settings, configures permissions, synchronizes coordination
+state, or claims work at startup. Git access remains subject to each native
+CLI's permissions; receiving guidance does not grant filesystem or Git access.
 
 To update installed coordination rules, first review the read-only preview:
 
@@ -224,6 +228,61 @@ identity and role shown above. Record the CLI version, native permission mode,
 any approval needed, and the helper result for each launch. Do not record
 credentials. A stub or successful package build does not verify native
 startup, authentication, or permissions.
+
+### Verify the native Claude Code launch path
+
+From the pi-en source checkout in a fresh **outer terminal** without
+coordination overrides, install Claude Code and configure any authentication
+supported by your installed release. Pi-en provides no credentials and does
+not require a Claude subscription. Use the CLI's normal permissions (for
+example with Anthropic API, Bedrock, or Vertex AI authentication); approve
+only the reads and coordination commands needed for the disposable fixture.
+
+Run `claude --version` and `claude --help`. Check that the release documents
+`--append-system-prompt` as an addition to the default system prompt, then
+verify it in an interactive session (no `--print`):
+
+```bash
+(
+  set -eu
+  source_root="$PWD"
+  fixture="$(mktemp -d)"
+  trap 'rm -rf -- "$fixture"' EXIT
+  git init -q "$fixture/project"
+  cd "$fixture/project"
+  git config user.name 'Claude Code smoke tester'
+  git config user.email 'claude-smoke@example.invalid'
+  "$source_root/pien" coord init --root "$fixture/remotes" \
+    --project claude-smoke --repo-id claude-smoke
+  coord="$PWD/.pi-en/coordination"
+  before="$(git -C "$coord" rev-parse HEAD)"
+  mkdir -p .pi/roles nested
+  printf '# Tester\nIn your report, include the marker fixture-tester-role.\n' \
+    > .pi/roles/tester.md
+  cd nested
+  export PI_EN_COORD_AGENT_ID=claude-smoke-tester PI_EN_COORD_ROLE=tester
+  prompt='Follow the supplied coordination guidance. Run pien coord pull, read
+its rules and skill and the role body, and run pien coord status --all-repos.
+Report your working directory, identity and role, rules and skill paths, role
+marker, and helper result. Do not claim items, edit files, commit, or push.'
+  "$source_root/pien" --agent claude -- "$prompt"
+  test "$(git -C "$coord" rev-parse HEAD)" = "$before"
+  test -z "$(git -C "$coord" status --porcelain)"
+)
+```
+
+Check that Claude Code reported the fixture Git root, its coordination
+`AGENTS.md` and skill, and the marker from the project tester role. Check
+that `pien coord status` ran in the fixture and that the checkout stayed
+unchanged. If you need to combine native prompt flags, repeat the launch in
+the fixture with an additional `--append-system-prompt` (or your intended
+native prompt flag) after the wrapper `--` and before `"$prompt"`. Use a
+second distinct reporting marker to check whether the addition coexists with
+or supersedes the Pi-en guidance. Record the CLI version, startup and helper
+results, permission prompts, and observed flag behavior, not credentials. If
+the flag is unavailable interactively, record the release and error; do not
+work around it by writing project settings or memory. Stub tests do not
+establish native startup, authentication, or prompt precedence.
 
 ## 60-second example
 

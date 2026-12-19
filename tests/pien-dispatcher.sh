@@ -77,6 +77,9 @@ run_case $'cmd=pi-en-codex\narg=--\narg=--agent\narg=pi' --agent codex -- -- --a
 run_case $'cmd=pi-en\narg=--agent\narg=codex' -- --agent codex
 PIEN_AGENT=codex run_case $'cmd=pi-en-coord-status' coord status
 PIEN_AGENT=codex run_case $'cmd=pi-en-behavior\narg=lint' behavior lint
+PIEN_AGENT=claude run_case $'cmd=pi-en' --agent pi
+PIEN_AGENT=claude run_case $'cmd=pi-en-coord-status' coord status
+run_case $'cmd=pi-en-behavior\narg=lint' --agent=claude behavior lint
 run_case $'cmd=pi-en\narg=--first' -- --first
 run_case $'cmd=pi-en\narg=--foo' run --foo
 run_case $'cmd=pi-en\narg=--raw\narg=--\narg=run' raw -- run
@@ -272,8 +275,13 @@ assert_completion pi run --agent p
 assert_completion --agent=codex --agent=co
 assert_completion status --agent codex coord st
 assert_completion status --agent=codex coord st
+assert_completion claude --agent cl
+assert_completion claude run --agent cl
+assert_completion --agent=claude --agent=cl
+assert_completion status --agent=claude coord st
 assert_completion --agent run --a
 assert_no_completion codex -- --agent c
+assert_no_completion claude -- --agent cl
 assert_completion coverage coord requirements c
 assert_completion serial roles s
 assert_completion recipe r

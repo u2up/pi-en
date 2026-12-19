@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Like pi-en-codex, this adapter uses the host agent's native authentication
+# and permissions. It never enters the Pi launcher.
+if ! claude_path="$(type -P claude)"; then
+  echo "pien: claude was not found on PATH; install and authenticate Claude Code first." >&2
+  exit 127
+fi
+
+# Resolve relative PATH entries against the caller's directory, not the Git root.
+case "$claude_path" in
+  /*) ;;
+  *) claude_path="$(pwd -P)/$claude_path" ;;
+esac
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+project_root="$(git rev-parse --show-toplevel 2>/dev/null || pwd -P)"
+cd "$project_root"
+if [ -x "$script_dir/pien" ]; then
+  export PATH="$script_dir:$PATH"
+fi
+coord_dir="${PI_EN_COORD_DIR:-$project_root/.pi-en/coordination}"
+case "$coord_dir" in
+  /*) ;;
+  *) coord_dir="$project_root/$coord_dir" ;;
+esac
+export PI_EN_COORD_DIR="$coord_dir"
+
+context=""
+if [ -f "$coord_dir/AGENTS.md" ]; then
+  skill="${PI_EN_COORD_TEMPLATE_DIR:-$script_dir/../pi-skill-templates/agent-coordination}/SKILL.md"
+  for candidate in "$coord_dir/.agents/skills/agent-coordination/SKILL.md" \
+    "$coord_dir/.pi/skills/agent-coordination/SKILL.md"; do
+    if [ -f "$candidate" ]; then skill="$candidate"; break; fi
+  done
+  context="$(cat <<EOF
+This session uses Pi-en shared coordination at \`$coord_dir\`.
+Before inspecting or changing coordination state, use \`pien coord pull\`,
+then read and follow \`$coord_dir/AGENTS.md\`.
+Use \`pien coord\` helpers for shared lifecycle operations. Do not claim,
+commit, push, or otherwise modify shared state merely because it is available.
+Worker identity is PI_EN_COORD_AGENT_ID; role is PI_EN_COORD_ROLE.
+Claim only the assigned issue and start implementation only after its claim
+has pushed successfully. Record committed implementation references and exact
+review/test evidence; close only after review and verification pass.
+Project coordination rules take precedence over bundled workflow guidance.
+EOF
+)"
+  if [ -f "$skill" ]; then
+    context+=$'\n'"Read the agent-coordination workflow skill at \`$skill\` when coordination is in scope."
+  fi
+fi
+
+if [ -n "${PI_EN_COORD_ROLE:-}" ]; then
+  case "$PI_EN_COORD_ROLE" in
+    *[!a-zA-Z0-9_-]*) echo "pien: invalid coordination role: $PI_EN_COORD_ROLE" >&2; exit 2 ;;
+  esac
+  role_file="${PI_EN_ROLE_MANAGER_PACKAGE:-$script_dir/../role-manager}/roles/$PI_EN_COORD_ROLE.md"
+  if [ -f "$project_root/.pi/roles/$PI_EN_COORD_ROLE.md" ]; then
+    role_file="$project_root/.pi/roles/$PI_EN_COORD_ROLE.md"
+  fi
+  if [ ! -f "$role_file" ]; then
+    echo "pien: role guidance not found for '$PI_EN_COORD_ROLE': $role_file" >&2
+    exit 2
+  fi
+  context+=$'\n'"Active role: $PI_EN_COORD_ROLE. Read and follow the Markdown body of \`$role_file\`."
+  context+=$'\n'"Pi frontmatter tool lists and thinking settings do not configure Claude Code; use its native permissions."
+fi
+
+# This prompt addition affects only this invocation; never write settings.
+if [ -n "$context" ]; then
+  set -- --append-system-prompt "$context" "$@"
+fi
+exec "$claude_path" "$@"

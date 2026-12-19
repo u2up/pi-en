@@ -7,15 +7,15 @@ selected_agent="${PIEN_AGENT:-pi}"
 
 validate_agent() {
   case "$selected_agent" in
-    pi|codex) ;;
-    *) echo "pien: unknown agent: $selected_agent (expected pi or codex)" >&2; exit 2 ;;
+    pi|codex|claude) ;;
+    *) echo "pien: unknown agent: $selected_agent (expected pi, codex, or claude)" >&2; exit 2 ;;
   esac
 }
 
 require_capability() {
   validate_agent
   case "$selected_agent:$1" in
-    pi:*|codex:launch) return 0 ;;
+    pi:*|codex:launch|claude:launch) return 0 ;;
   esac
   echo "pien: $1 is not supported for agent '$selected_agent'. Supported agents: pi." >&2
   exit 2
@@ -57,7 +57,7 @@ launch_agent() {
   if [ "${1:-}" = "run" ]; then shift; fi
   parse_agent_options "$@"
   require_capability launch
-  if [ "$selected_agent" = "codex" ]; then
+  if [ "$selected_agent" != "pi" ]; then
     local arg
     for arg in "${agent_args[@]}"; do
       case "$arg" in
@@ -66,7 +66,7 @@ launch_agent() {
         *) break ;;
       esac
     done
-    # -- terminates pien parsing; it is not a native Codex prompt delimiter.
+    # -- terminates pien parsing; it is not passed to the native agent.
     # Pass a second -- when a literal native delimiter is desired.
     if [ "${agent_args[0]:-}" = "--" ]; then
       agent_args=("${agent_args[@]:1}")
@@ -78,18 +78,19 @@ launch_agent() {
   case "$selected_agent" in
     pi) exec_command pi-en "${agent_args[@]}" ;;
     codex) exec_command pi-en-codex "${agent_args[@]}" ;;
+    claude) exec_command pi-en-claude "${agent_args[@]}" ;;
   esac
 }
 
 usage() {
   cat <<'USAGE'
-pien - shared Pi, Codex, and coordination command namespace
+pien - shared Pi, Codex, Claude Code, and coordination command namespace
 
 Usage:
-  pien [--agent pi|codex] [command or prompt...]
-  pien [launcher options] [pi args...]
-  pien [launcher options] -- [pi args...]
-  pien run [launcher options] [pi args...]
+  pien [--agent pi|codex|claude] [command or prompt...]
+  pien [launcher options] [agent args...]
+  pien [launcher options] -- [agent args...]
+  pien run [launcher options] [agent args...]
   pien [launcher options] --raw -- [pi args...]
   pien raw -- [pi args...]
   pien shell [launcher options] [shell args...]
@@ -120,11 +121,11 @@ Commands:
   update              Context-specific updater (existing command: pi-en-update)
   uninstall           Non-Nix uninstaller (existing command: pi-en-uninstall)
   completion bash     Print Bash completion for pien
-  diagnostics         Print sandbox/runtime diagnostics without launching Pi
+  diagnostics         Print sandbox/runtime diagnostics without launching an agent
   version             Print pi-en version information
   help                Show help for pien commands
 
-Launcher options for the default, run, shell, and pi-en --raw forms:
+Pi launcher options for the default, run, shell, and pi-en --raw forms:
   --runtime host|nix|auto  Select host tools, Nix-backed runtime, or auto.
   --flake REF              Select the Nix flake used by --runtime nix|auto.
   --devshell NAME          Select the Nix devShell name for --runtime nix|auto.
@@ -137,13 +138,18 @@ the 'pien raw' namespace remains a thin 'pi-en --raw' dispatcher. Coordination,
 recipe, install, update, uninstall, and sandbox commands have separate option sets.
 
 Agent selection: --agent wins over PIEN_AGENT, which defaults to pi.
-Coordination commands are independent of agent selection.
-Codex launches directly on the host with native auth and permissions.
-Codex runtime selection, sandbox/shell/raw modes, and serial roles are not
-supported yet. Use 'pien --agent codex -- --help' for native Codex options.
-Existing low-level pi-en commands remain Pi-specific.
+  Agent     Launch mode
+  pi        Pi-en runtime and sandbox
+  codex     Host-native Codex
+  claude    Host-native Claude Code
 
-Use 'pien -- ...' to pass a first Pi argument that would otherwise be
+Coordination and behavior commands are independent of agent selection.
+Codex and Claude Code use native auth and permissions. Pi runtime selection,
+sandbox/shell/raw modes, and serial roles are not supported for these agents.
+Use 'pien --agent codex -- --help' or 'pien --agent claude -- --help' for
+native options. Existing low-level pi-en commands remain Pi-specific.
+
+Use 'pien -- ...' to pass a first agent argument that would otherwise be
 parsed as a pien subcommand.
 USAGE
 }
@@ -159,7 +165,7 @@ version_output() {
 diagnostics_output() {
   validate_agent
   printf 'PIEN_AGENT=%s\n' "$selected_agent"
-  if [ "$selected_agent" = "codex" ]; then
+  if [ "$selected_agent" != "pi" ]; then
     printf 'agent_runtime=host-native\nunsupported=runtime-selection,sandbox,shell,serial-roles,pi-raw-mode\n'
   fi
   printf 'PI_EN_INSIDE_SANDBOX=%s\n' "${PI_EN_INSIDE_SANDBOX:-0}"
@@ -493,11 +499,11 @@ _pien() {
     [ "${words[i]}" != "--" ] || return 0
   done
   if [ "$prev" = "--agent" ]; then
-    COMPREPLY=( $(_pien_comp_words "pi codex") )
+    COMPREPLY=( $(_pien_comp_words "pi codex claude") )
     return 0
   fi
   if [[ "$cur" == --agent=* ]]; then
-    COMPREPLY=( $(_pien_comp_words "--agent=pi --agent=codex") )
+    COMPREPLY=( $(_pien_comp_words "--agent=pi --agent=codex --agent=claude") )
     return 0
   fi
   # Normalize leading global selectors so command completion keeps its usual
@@ -809,7 +815,7 @@ help_dispatch() {
       validate_agent
       case "$selected_agent" in
         pi) run_command_help pi-en ;;
-        codex) run_path_command_help codex ;;
+        codex|claude) run_path_command_help "$selected_agent" ;;
       esac
       ;;
     raw) run_command_help pi-en ;;
@@ -885,7 +891,7 @@ case "${1:-}" in
     validate_agent
     case "$selected_agent" in
       pi) exec_command pi-en "$@" ;;
-      codex) launch_agent -- "$@" ;;
+      codex|claude) launch_agent -- "$@" ;;
     esac
     ;;
   raw)
