@@ -102,42 +102,71 @@ function rejectContainment(target) {
   };
 }
 
-// Walk from the project root down to the target, rejecting any existing path
-// component that is a symlink resolving outside the project. This keeps reads
-// and writes inside the implementation checkout even when `.pi` is replaced
-// with a symlink, including broken symlinks.
-function checkContainedSymlinks(root, target, fs) {
+// Walk from the project root down to the target, rejecting any path component
+// that is a symlink resolving outside the project. `current` is kept
+// symlink-free so each `lstat` inspects only the next component. Symlink
+// targets are resolved through `realpathSync`, which follows chained symlinks
+// to their real location; when the chain is broken the link target is resolved
+// recursively so a dangling symlink cannot be followed outside later.
+function resolveSymlinkFreePath(root, target, fs, seen) {
+  if (!isWithin(root, target)) return rejectContainment(target);
+
   const relative = target.slice(root.length).split(sep).filter(Boolean);
   let current = root;
 
-  for (const part of relative) {
-    current = join(current, part);
+  for (let index = 0; index < relative.length; index += 1) {
+    const next = join(current, relative[index]);
 
     let stats;
     try {
-      stats = fs.lstatSync(current);
-    } catch (_error) {
-      return { ok: true };
+      stats = fs.lstatSync(next);
+    } catch (error) {
+      if (error?.code === "ENOENT") {
+        // Nothing exists from here down; the caller creates the remainder, so
+        // it only has to stay lexically inside the project.
+        const candidate = resolve(next, ...relative.slice(index + 1));
+        return isWithin(root, candidate)
+          ? { ok: true, path: candidate }
+          : rejectContainment(candidate);
+      }
+      return rejectContainment(next);
     }
 
-    if (!stats.isSymbolicLink()) continue;
+    if (!stats.isSymbolicLink()) {
+      current = next;
+      continue;
+    }
 
     let linkTarget;
     try {
-      linkTarget = fs.readlinkSync(current);
+      linkTarget = fs.readlinkSync(next);
     } catch (_error) {
-      return rejectContainment(current);
+      return rejectContainment(next);
     }
 
-    const resolvedTarget = isAbsolute(linkTarget)
+    const resolvedLink = isAbsolute(linkTarget)
       ? linkTarget
-      : resolve(dirname(current), linkTarget);
-    if (!isWithin(root, resolvedTarget)) {
-      return rejectContainment(current);
+      : resolve(dirname(next), linkTarget);
+    if (!isWithin(root, resolvedLink)) return rejectContainment(next);
+
+    let realNext;
+    try {
+      realNext = fs.realpathSync(next);
+    } catch (_error) {
+      // Broken chain: resolve the link target path recursively so a dangling
+      // symlink cannot later be followed outside the project.
+      if (seen.has(next)) return rejectContainment(next);
+      seen.add(next);
+      const nested = resolveSymlinkFreePath(root, resolvedLink, fs, seen);
+      if (!nested.ok) return nested;
+      realNext = nested.path;
     }
+
+    if (!isWithin(root, realNext)) return rejectContainment(next);
+    current = realNext;
   }
 
-  return { ok: true };
+  return { ok: true, path: current };
 }
 
 function resolveContainedPath(root, relativePath, fs) {
@@ -146,10 +175,10 @@ function resolveContainedPath(root, relativePath, fs) {
 
   if (!isWithin(rootReal, target)) return rejectContainment(target);
 
-  const symlinks = checkContainedSymlinks(rootReal, target, fs);
-  if (!symlinks.ok) return symlinks;
+  const resolved = resolveSymlinkFreePath(rootReal, target, fs, new Set());
+  if (!resolved.ok) return resolved;
 
-  return { ok: true, path: target, root: rootReal };
+  return { ok: true, path: resolved.path, root: rootReal };
 }
 
 function malformed(diagnostic) {

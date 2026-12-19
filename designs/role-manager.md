@@ -191,9 +191,10 @@ exactly one JSON object:
 
 Resolution never uses `PI_EN_COORD_DIR`, the user's Pi agent directory, or
 another checkout. The store path is always derived as `.pi/role-defaults.json`
-under the resolved root. A path component that is a symlink resolving outside
-the checkout is rejected, so reads, writes, and removals stay inside the
-project.
+under the resolved root. Every path component that is a symlink is resolved to
+its real location, including chained and dangling symlinks; a component whose
+real location falls outside the checkout is rejected, so reads, writes, and
+removals stay inside the project.
 
 ### API and diagnostics
 

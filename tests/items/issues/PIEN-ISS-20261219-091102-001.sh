@@ -200,6 +200,36 @@ assert.equal(readFileSync(outsideFile, "utf8"), "{}\n");
 result = readRoleDefaults({ cwd: fileLink, env: {} });
 assert.equal(result.status, ROLE_DEFAULTS_STATUS.UNREADABLE);
 
+// A chained symlink must not escape: `.pi -> a` with `a -> <outside>`.
+const chainedLink = makeProject("chained-link");
+const chainedOutside = join(tmp, "chained-outside");
+mkdirSync(chainedOutside, { recursive: true });
+symlinkSync(chainedOutside, join(chainedLink, "a"), "dir");
+symlinkSync("a", join(chainedLink, ".pi"), "dir");
+
+escaped = writeRoleDefaults(preset, { cwd: chainedLink, env: {} });
+assert.equal(escaped.ok, false);
+assert.match(escaped.diagnostic, /escapes the project/);
+assert.equal(existsSync(join(chainedOutside, "role-defaults.json")), false);
+
+result = readRoleDefaults({ cwd: chainedLink, env: {} });
+assert.equal(result.status, ROLE_DEFAULTS_STATUS.UNREADABLE);
+assert.match(result.diagnostic, /escapes the project/);
+
+removed = removeRoleDefaults({ cwd: chainedLink, env: {} });
+assert.equal(removed.ok, false);
+
+// A dangling chained symlink must not be followed once its target exists.
+const chainedBroken = makeProject("chained-broken");
+const chainedBrokenTarget = join(tmp, "chained-broken-outside");
+symlinkSync(chainedBrokenTarget, join(chainedBroken, "a"), "dir");
+symlinkSync("a", join(chainedBroken, ".pi"), "dir");
+
+escaped = writeRoleDefaults(preset, { cwd: chainedBroken, env: {} });
+assert.equal(escaped.ok, false);
+assert.match(escaped.diagnostic, /escapes the project/);
+assert.equal(existsSync(chainedBrokenTarget), false);
+
 // --- Atomic replacement and write failure --------------------------------
 
 const atomic = makeProject("atomic");
