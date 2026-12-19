@@ -10,7 +10,8 @@ It currently provides:
   (`lib/role-loader.mjs`);
 - a lightweight Pi extension that loads base, global/common, coordination,
   and project role files, reports warnings without failing Pi startup,
-  provides `/role`, `/role-clear`, `/role-cycle`, and `/role-new`, registers
+  provides `/role`, `/role-clear`, `/role-defaults`, `/role-cycle`, and
+  `/role-new`, registers
   the terminating `role_cycle_done` tool, applies active-role
   model/thinking/tool settings, injects only the active role body into the
   system prompt, and decorates the interactive UI with active-role status;
@@ -59,9 +60,54 @@ when no session state has been recorded. Use:
 /role                       open an interactive role selector
 /role <name>                activate a role in the current session
 /role-clear                 clear the role and restore previous settings
+/role-defaults              show the session override, saved preset, and winner
+/role-defaults use-current  capture the live runtime for this session only
+/role-defaults clear        drop the session override and reapply the preset
+/role-defaults save         save the live runtime as the checkout preset
+/role-defaults remove       delete the preset and this session's override
 /role-cycle <name> <goal>   activate a role and run one bounded cycle here
 /role-new <name> <goal>     start a fresh session and run one cycle there
 ```
+
+### Role defaults
+
+A saved role preset lives once per implementation checkout at
+`<checkout>/.pi/role-defaults.json` and stores only `version`, `provider`,
+`model`, and `thinking` (one of `off`, `minimal`, `low`, `medium`, `high`,
+`xhigh`). The checkout is the mounted project root inside Pi-en and the Git
+worktree root of the Pi context directory otherwise, so two checkouts never
+share a preset and no user or agent settings are edited.
+
+Resolution order for an active role is the session override, the saved preset,
+the role's frontmatter, then the pre-role Pi model/thinking. Provider and model
+are resolved as a pair through Pi's model registry, so a preset that names a
+different provider that is not installed warns and falls back instead of
+silently keeping a foreign model. Existing sessions that used a different
+provider keep working through that fallback.
+
+- `/role-defaults` prints the session override, the saved preset and its path,
+  and which source is effective. It writes nothing.
+- `/role-defaults use-current` captures the live provider/model/thinking in
+  memory. It survives role switches in that session, becomes the winning
+  source, and is never written to role-manager session entries or settings. A
+  reload, resume, or `/role-new` starts fresh and resolves the saved preset or
+  normal role defaults again, even if Pi recorded the effective model change.
+- `/role-defaults clear` drops only the in-memory override and reapplies the
+  saved preset or normal role defaults to the active role.
+- `/role-defaults save` captures the live tuple afresh, writes the preset
+  atomically, then drops any older override and uses the saved values here.
+  A missing live model or unsupported thinking level reports an error instead
+  of writing a partial preset.
+- `/role-defaults remove` deletes the preset and clears this session's
+  override, returning an active role to its ordinary defaults. A missing file
+  still clears the local override; a filesystem error leaves both the file and
+  the local override unchanged.
+
+Commands update an active role without a new activation, prompt, or session,
+and leave the role baseline, tool selection, and cycle state alone. With no
+active role they may capture, report, save, clear, or remove, but they never
+change the live model or thinking. `/role-clear` is unchanged: it deactivates
+the role and restores the pre-role state rather than applying the preset.
 
 ### Bundled skills
 

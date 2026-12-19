@@ -245,10 +245,41 @@ not declare. An already-overridden model is never captured as the baseline.
 `/role-clear` restores the pre-role model, thinking, and tools and leaves the
 saved preset untouched.
 
-The runtime resolver is shared so future commands can reapply only the active
-role's model and thinking from the current preset and session override. The
-`reapplyActiveRoleRuntime` helper exposes that path; it does not select a new
-role and does not touch tools, the session baseline, or role-cycle state.
+The runtime resolver is shared so the `/role-defaults` commands can reapply
+only the active role's model and thinking from the current preset and session
+override. The `reapplyActiveRoleRuntime` helper exposes that path; it does not
+select a new role and does not touch tools, the session baseline, or
+role-cycle state.
+
+## Role defaults commands
+
+`/role-defaults` manages the same runtime sources without selecting a role.
+The temporary override is an in-memory session value; it is never written to
+role-manager session entries or user settings.
+
+- `/role-defaults` prints the session override (if any), the saved preset and
+  its path, and which source is effective for the active role. It writes
+  nothing.
+- `/role-defaults use-current` captures the live provider/model/thinking in
+  memory. The override survives role switches in that session and is the first
+  resolution candidate, but a reload, resume, or new session rebinds the
+  extension and resolves the saved preset or ordinary role defaults again.
+- `/role-defaults clear` drops the in-memory override only and reapplies the
+  saved preset or ordinary role defaults to the active role.
+- `/role-defaults save` captures the live provider/model/thinking afresh (not a
+  stale draft), writes the preset atomically, and then drops any older
+  in-memory override and reapplies the saved values in this session. A missing
+  live model or an unsupported thinking level is reported instead of writing a
+  partial preset.
+- `/role-defaults remove` deletes the saved preset and clears the in-memory
+  override, returning an active role to its ordinary defaults. Removing a
+  missing file still clears the local override; a filesystem failure leaves
+  both the file and the local override untouched.
+
+With no active role the commands may capture, report, save, clear, or remove,
+but they never change the live model or thinking. `/role-clear` is unchanged:
+it deactivates the role and restores the pre-role state rather than applying
+the preset.
 
 ## Commands
 
@@ -258,6 +289,11 @@ The extension should expose these commands:
 /role                       Select a role interactively
 /role <name>                Switch the current session to a role
 /role-clear                 Clear role state and restore previous defaults
+/role-defaults              Show the session override, saved preset, and winner
+/role-defaults use-current  Capture the live runtime in this session only
+/role-defaults clear        Drop the session override and reapply the preset
+/role-defaults save         Save the live runtime as the checkout preset
+/role-defaults remove       Delete the checkout preset and session override
 /role-cycle <name> <goal>   Run one cycle in the current session
 /role-new <name> <goal>     Start a fresh session and run one role cycle
 ```

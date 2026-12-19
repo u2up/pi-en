@@ -16,6 +16,8 @@ import {
 import {
   ROLE_DEFAULTS_STATUS,
   readRoleDefaults,
+  removeRoleDefaults,
+  writeRoleDefaults,
 } from "../lib/role-defaults.mjs";
 import { THINKING_LEVELS, formatRoleWarning } from "../lib/role-schema.mjs";
 import { formatRoleSkillsPrompt, resolveRoleSkills } from "../lib/role-skills.mjs";
@@ -715,6 +717,11 @@ export default function roleManager(pi: ExtensionAPI) {
   let activeRoleOriginalSettings: RuntimeSettingsSnapshot | undefined;
   let originalCoordRoleValue: string | undefined;
   let originalCoordRoleCaptured = false;
+  // Session-only temporary override. Deliberately not persisted in role-manager
+  // session entries or user settings: reload, resume, and new-session actions
+  // rebind the extension and fall back to the saved preset or normal role
+  // defaults.
+  let sessionRuntimeOverride: RoleRuntimeOverride | undefined;
 
   function refreshRoles(ctx: ExtensionContext) {
     try {
@@ -1243,7 +1250,9 @@ export default function roleManager(pi: ExtensionAPI) {
     });
     setActiveCoordRole(role);
     await applyRoleRuntimeSettings(role, ctx, previousSettings, {
-      override: normalizeRuntimeOverride(extraState.runtimeOverride),
+      override:
+        sessionRuntimeOverride ??
+        normalizeRuntimeOverride(extraState.runtimeOverride),
     });
     updateRoleUIForCurrentState(ctx, extraState.roleCycle);
     notifyInfo(ctx, `role-manager: activated role ${role.name}`);
@@ -1251,9 +1260,9 @@ export default function roleManager(pi: ExtensionAPI) {
   }
 
   // Reapply only the active role's model/thinking from the current on-disk
-  // preset and session override. The next issue's slash commands call this
-  // path to refresh settings without selecting a role, touching tools, the
-  // session baseline, or cycle state.
+  // preset and session override. The /role-defaults commands call this path
+  // to refresh settings without selecting a role, touching tools, the session
+  // baseline, or cycle state.
   async function reapplyActiveRoleRuntime(ctx: ExtensionContext) {
     const state = currentRoleState(ctx);
     if (!state.roleName) return false;
@@ -1261,15 +1270,232 @@ export default function roleManager(pi: ExtensionAPI) {
     const role = findRole(roleRegistry, state.roleName);
     if (!role) return false;
 
-    const data = latestRoleManagerStateData(ctx);
     await applyRoleRuntimeSettings(
       role,
       ctx,
       state.previousSettings ?? activeRoleOriginalSettings,
       {
-        override: normalizeRuntimeOverride(data?.runtimeOverride),
+        override: sessionRuntimeOverride,
         includeTools: false,
       },
+    );
+    return true;
+  }
+
+  function formatRoleDefaultsTuple(
+    settings:
+      | { provider?: string; model?: string; thinking?: string }
+      | undefined,
+    fallback = "none",
+  ) {
+    const provider = normalizeText(settings?.provider);
+    const model = normalizeText(settings?.model);
+    const thinking = normalizeText(settings?.thinking);
+    if (!provider && !model && !thinking) return fallback;
+
+    const name = provider && model ? `${provider}/${model}` : model ?? provider ?? "";
+    const parts = [
+      name,
+      thinking ? `thinking=${thinking}` : undefined,
+    ].filter((part): part is string => Boolean(part));
+    return parts.length > 0 ? parts.join(" ") : fallback;
+  }
+
+  function roleDefaultsEffectiveSource(
+    role:
+      | { name?: string; provider?: string; model?: string; thinking?: string }
+      | undefined,
+    preset: { provider?: string; model?: string; thinking?: string } | undefined,
+    override: RoleRuntimeOverride | undefined,
+  ) {
+    if (
+      override &&
+      (normalizeText(override.provider) ||
+        normalizeText(override.model) ||
+        normalizeText(override.thinking))
+    ) {
+      return normalizeText(override.source) ?? "session override";
+    }
+    if (preset) return "saved role preset";
+    if (
+      role &&
+      (normalizeText(role.provider) ||
+        normalizeText(role.model) ||
+        normalizeText(role.thinking))
+    ) {
+      return `role ${role.name ?? "unknown"} frontmatter`;
+    }
+    return "pre-role baseline";
+  }
+
+  function roleDefaultsViewForContext(ctx: ExtensionContext) {
+    const readResult = readRoleDefaults({ cwd: ctx.cwd });
+    const preset =
+      readResult.status === ROLE_DEFAULTS_STATUS.OK ? readResult.preset : undefined;
+    const state = currentRoleState(ctx);
+    const role = state.roleName ? findRole(roleRegistry, state.roleName) : undefined;
+    return { readResult, preset, state, role };
+  }
+
+  function reportRoleDefaults(ctx: ExtensionContext) {
+    const { readResult, preset, state, role } = roleDefaultsViewForContext(ctx);
+    const presetLabel = preset
+      ? formatRoleDefaultsTuple(preset)
+      : readResult.status === ROLE_DEFAULTS_STATUS.MISSING
+        ? "none"
+        : `unavailable (${readResult.status})`;
+
+    const lines = [
+      "role defaults:",
+      `- session override: ${formatRoleDefaultsTuple(sessionRuntimeOverride)}`,
+      `- saved preset: ${presetLabel}`,
+      `- preset path: ${readResult.path ?? "(unresolved)"}`,
+    ];
+
+    if (!state.roleName) {
+      lines.push(
+        "- effective source: no active role (a preset applies only with an active role)",
+      );
+    } else {
+      lines.push(
+        `- effective source: ${roleDefaultsEffectiveSource(role, preset, sessionRuntimeOverride)}`,
+      );
+    }
+
+    notifyInfo(ctx, lines.join("\n"));
+
+    if (readResult.diagnostic) {
+      notifyWarning(ctx, roleDefaultsDiagnostic(readResult.diagnostic));
+    }
+  }
+
+  async function useCurrentRoleDefaults(ctx: ExtensionContext) {
+    const snapshot = snapshotRuntimeSettings(ctx);
+    const provider = normalizeText(snapshot.provider);
+    const model = normalizeText(snapshot.model);
+    if (!provider || !model) {
+      notifyError(
+        ctx,
+        "role-manager: cannot capture the current runtime: no active model",
+      );
+      return false;
+    }
+
+    sessionRuntimeOverride = {
+      provider,
+      model,
+      thinking: normalizeText(snapshot.thinkingLevel),
+      source: "session override",
+    };
+
+    if (currentRoleState(ctx).roleName) {
+      await reapplyActiveRoleRuntime(ctx);
+    }
+
+    notifyInfo(
+      ctx,
+      `role-manager: captured the current runtime as a session override (${formatRoleDefaultsTuple(
+        sessionRuntimeOverride,
+      )})`,
+    );
+    return true;
+  }
+
+  async function clearRoleSessionOverride(ctx: ExtensionContext) {
+    sessionRuntimeOverride = undefined;
+    if (currentRoleState(ctx).roleName) {
+      await reapplyActiveRoleRuntime(ctx);
+    }
+    notifyInfo(ctx, "role-manager: cleared the session role-defaults override");
+  }
+
+  async function saveRoleDefaults(ctx: ExtensionContext) {
+    const snapshot = snapshotRuntimeSettings(ctx);
+    const provider = normalizeText(snapshot.provider);
+    const model = normalizeText(snapshot.model);
+    const thinking = normalizeText(snapshot.thinkingLevel);
+
+    if (!provider || !model) {
+      notifyError(
+        ctx,
+        "role-manager: cannot save role defaults: no active model to capture",
+      );
+      return false;
+    }
+    if (!thinking || !THINKING_LEVELS.includes(thinking)) {
+      notifyError(
+        ctx,
+        `role-manager: cannot save role defaults: unsupported thinking level ${JSON.stringify(
+          thinking,
+        )}`,
+      );
+      return false;
+    }
+
+    let result;
+    try {
+      result = writeRoleDefaults({ provider, model, thinking }, { cwd: ctx.cwd });
+    } catch (error) {
+      notifyError(
+        ctx,
+        `role-manager: could not save role defaults: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+      return false;
+    }
+
+    if (!result.ok) {
+      notifyError(
+        ctx,
+        roleDefaultsDiagnostic(result.diagnostic ?? "could not save role defaults"),
+      );
+      return false;
+    }
+
+    // Replace the older temporary override only after the write succeeded.
+    sessionRuntimeOverride = undefined;
+    if (currentRoleState(ctx).roleName) {
+      await reapplyActiveRoleRuntime(ctx);
+    }
+    notifyInfo(ctx, `role-manager: saved role defaults to ${result.path}`);
+    return true;
+  }
+
+  async function removeSavedRoleDefaults(ctx: ExtensionContext) {
+    let result;
+    try {
+      result = removeRoleDefaults({ cwd: ctx.cwd });
+    } catch (error) {
+      notifyError(
+        ctx,
+        `role-manager: could not remove role defaults: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+      return false;
+    }
+
+    if (!result.ok) {
+      notifyError(
+        ctx,
+        roleDefaultsDiagnostic(result.diagnostic ?? "could not remove role defaults"),
+      );
+      return false;
+    }
+
+    // A missing file still clears the local override; a filesystem failure
+    // above leaves both the file and the local override untouched.
+    sessionRuntimeOverride = undefined;
+    if (currentRoleState(ctx).roleName) {
+      await reapplyActiveRoleRuntime(ctx);
+    }
+
+    notifyInfo(
+      ctx,
+      result.removed
+        ? `role-manager: removed role defaults at ${result.path}`
+        : "role-manager: no saved role defaults to remove",
     );
     return true;
   }
@@ -1320,7 +1546,11 @@ export default function roleManager(pi: ExtensionAPI) {
       }
       const data = latestRoleManagerStateData(ctx);
       await applyRoleRuntimeSettings(role, ctx, baseline, {
-        override: normalizeRuntimeOverride(data?.runtimeOverride),
+        // Keep accepting a persisted override from older sessions for
+        // compatibility; the role-defaults commands no longer write one.
+        override:
+          sessionRuntimeOverride ??
+          normalizeRuntimeOverride(data?.runtimeOverride),
       });
       if (envSelected || data?.envSelected === true) {
         ensureRoleCycleDoneToolActive(ctx);
@@ -1365,6 +1595,37 @@ export default function roleManager(pi: ExtensionAPI) {
     handler: async (_args, ctx) => {
       await ctx.waitForIdle();
       await clearRole(ctx);
+    },
+  });
+
+  pi.registerCommand("role-defaults", {
+    description:
+      "Show, capture, clear, save, or remove the checkout role defaults preset",
+    handler: async (args, ctx) => {
+      await ctx.waitForIdle();
+
+      switch (normalizeText(args)?.toLowerCase() ?? "") {
+        case "":
+          reportRoleDefaults(ctx);
+          return;
+        case "use-current":
+          await useCurrentRoleDefaults(ctx);
+          return;
+        case "clear":
+          await clearRoleSessionOverride(ctx);
+          return;
+        case "save":
+          await saveRoleDefaults(ctx);
+          return;
+        case "remove":
+          await removeSavedRoleDefaults(ctx);
+          return;
+        default:
+          notifyError(
+            ctx,
+            "Usage: /role-defaults [use-current|clear|save|remove]",
+          );
+      }
     },
   });
 

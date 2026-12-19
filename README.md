@@ -1718,6 +1718,11 @@ The extension registers these slash commands:
 /role                       select a role interactively
 /role <name>                switch the current session to a role
 /role-clear                 clear the role and restore prior settings
+/role-defaults              show the session override, saved preset, and winner
+/role-defaults use-current  capture the live runtime for this session only
+/role-defaults clear        drop the session override and reapply the preset
+/role-defaults save         save the live runtime as the checkout preset
+/role-defaults remove       delete the preset and this session's override
 /role-cycle <name> <goal>   run one bounded role cycle in this session
 /role-new <name> <goal>     start a fresh session and run one role cycle
 ```
@@ -1739,6 +1744,23 @@ Pi subprocesses to the role's `coordCommitter` value, or to the role name when
 for coordination item event actors and per-command coordination Git identity;
 project repository commits keep the normal imported Git identity unless the
 user explicitly changes it.
+
+The `/role-defaults` commands manage one provider/model/thinking preset per
+implementation checkout at `<checkout>/.pi/role-defaults.json` (the mounted
+`/workspace` project inside Pi-en, or the Pi context's Git worktree root
+otherwise), without editing user or agent settings. `/role-defaults` reports
+the in-memory session override, the saved preset and its path, and the winning
+source. `/role-defaults use-current` captures the live tuple in memory only and
+survives role switches until the session reloads or resumes, when the saved
+preset or ordinary role defaults apply again. `/role-defaults clear` drops the
+override and reapplies the preset; `/role-defaults save` captures the live
+tuple afresh, writes it atomically, and uses it immediately; `/role-defaults
+remove` deletes the preset and the session override. Resolution order for an
+active role is session override, saved preset, role frontmatter, then pre-role
+model/thinking, and provider/model are resolved as a pair, so a preset naming a
+provider that is not installed warns and falls back. Commands leave the role
+baseline, tools, and cycle state alone, and never change the live model or
+thinking when no role is active.
 
 See `designs/role-manager.md` for the architecture.
 
