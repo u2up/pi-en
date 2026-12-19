@@ -163,22 +163,24 @@ function preserveCoordText(root) {
   for (const message of sequenceItems(mapField(root, 'messages'))) preserveTextFields(message, ['id', 'event']);
 }
 
-function preserveCommentedItemId(root, yaml, stem) {
+function preserveLiteralItemId(root, yaml, stem) {
   const node = mapField(root, 'id');
-  if (!isScalar(node) || node.type !== 'PLAIN' || node.comment == null) return;
+  const plainWithComment = isScalar(node) && node.type === 'PLAIN' && node.comment != null;
+  const flowCollection = (isSeq(node) || isMap(node)) && node.flow;
+  if (!plainWithComment && !flowCollection) return;
   const [start, end] = node.range;
   const lineStart = yaml.lastIndexOf('\n', start - 1) + 1;
   const newline = yaml.indexOf('\n', start);
   const lineEnd = newline < 0 ? yaml.length : newline;
-  // coord-new writes literal `id: ${id}`. Recover a YAML comment as part
-  // of the ID only when that complete writer line matches the filename.
-  if (/^[ \t]*#/.test(yaml.slice(end, lineEnd)) &&
+  // coord-new writes literal `id: ${id}`. A comment or flow collection is
+  // part of the ID only when the complete writer line matches the filename.
+  if (end <= lineEnd && (!plainWithComment || /^[ \t]*#/.test(yaml.slice(end, lineEnd))) &&
       yaml.slice(lineStart, lineEnd).replace(/\r$/, '') === `id: ${stem}`) {
-    node.value = stem;
+    root.set('id', stem);
   }
 }
 
-function issueFlagSpelling(node, key, yaml) {
+function flagSpelling(node, key, yaml) {
   if (node == null || (isScalar(node) && node.value === null)) return null;
   // Preserve the single-line spelling that the CLI examines rather than
   // YAML's decoded value (e.g. 01 and 1e0 both decode to 1).
@@ -207,6 +209,7 @@ function parseRecord(bytes, { markdown, issue = false, stem }) {
     body = text.slice(frontmatter[0].length);
   }
   let data;
+  let testable = null;
   try {
     const doc = parseDocument(yaml, { schema: 'core', stringKeys: true, prettyErrors: false });
     requireRecord(isMap(doc.contents) && !doc.errors.length && !doc.warnings.length, 'Invalid or ambiguous YAML mapping');
@@ -218,10 +221,13 @@ function parseRecord(bytes, { markdown, issue = false, stem }) {
       }
     });
     preserveCoordText(doc.contents);
-    if (stem !== undefined) preserveCommentedItemId(doc.contents, yaml, stem);
+    if (stem !== undefined) {
+      preserveLiteralItemId(doc.contents, yaml, stem);
+      testable = flagSpelling(mapField(doc.contents, 'testable'), 'testable', yaml);
+    }
     data = doc.toJS({ maxAliasCount: 0 });
     if (issue) {
-      for (const key of issueFlagKeys) data[key] = issueFlagSpelling(mapField(doc.contents, key), key, yaml);
+      for (const key of issueFlagKeys) data[key] = flagSpelling(mapField(doc.contents, key), key, yaml);
     }
   } catch (error) {
     if (error instanceof InvalidRecord) throw error;
@@ -229,7 +235,7 @@ function parseRecord(bytes, { markdown, issue = false, stem }) {
   }
   if (body !== undefined) data.body ??= body;
   requireRecord(data.body == null || isString(data.body), 'Invalid record body');
-  return data;
+  return { data, testable };
 }
 
 function manifestKind(path) {
@@ -263,11 +269,11 @@ function canonicalType(type) {
   return Object.hasOwn(aliases, key) ? aliases[key] : key;
 }
 
-function issueFlag(spelling) {
-  if (spelling === null) return false;
+function coordinationFlag(spelling, reason) {
+  if (spelling === null) return null;
   const flag = spelling.toLowerCase();
   if (['true', 'yes', '1'].includes(flag)) return true;
-  requireRecord(['false', 'no', '0'].includes(flag), 'Invalid issue flag');
+  requireRecord(['false', 'no', '0'].includes(flag), reason);
   return false;
 }
 
@@ -324,13 +330,16 @@ function validateHistory(item, requiresHistory) {
   for (const { id, event } of item.messages ?? []) link(event, id);
 }
 
-function makeItem(data, id, path, { stem, repoId, types, states }) {
+function makeItem(data, id, path, { stem, repoId, types, states }, testableSpelling) {
   const code = generatedIdPattern.exec(id)?.[1];
   const generated = code !== undefined;
   requireRecord(!generated || id === stem, 'Item ID does not match its filename');
   const type = canonicalType(data.type);
   requireRecord(types.includes(type), 'Item type does not match its catalog');
   requireRecord(!generated || code === itemTypeCodes[type], 'Item ID type code does not match its type');
+  const testable = coordinationFlag(testableSpelling, 'Invalid testability declaration');
+  requireRecord(!generated || testable !== null, 'Generated item is missing a testability declaration');
+  requireRecord(testable !== false || nonempty(data.testability_note), 'Non-testable item must have a nonempty testability note');
   requireRecord(data.status == null || nonempty(data.status), 'Invalid item status');
   requireRecord(['title', 'owner', 'category'].every((key) => data[key] == null || isString(data[key])), 'Invalid item text metadata');
   requireRecord(data.related == null || (Array.isArray(data.related) && data.related.every(isItemId)), 'Invalid related item IDs');
@@ -348,7 +357,7 @@ function makeItem(data, id, path, { stem, repoId, types, states }) {
   if (states) {
     const state = status.toLowerCase();
     requireRecord(states.includes(state), 'Issue status does not match its directory');
-    for (const key of issueFlagKeys) item[key] = issueFlag(data[key]);
+    for (const key of issueFlagKeys) item[key] = coordinationFlag(data[key], 'Invalid issue flag') ?? false;
     requireRecord(state !== 'closed' || (item.reviewed && item.verified), 'Closed issue must be reviewed and verified');
   }
   return item;
@@ -380,7 +389,7 @@ export async function loadSnapshot(coordDir) {
   const tree = await git(['ls-tree', '-rz', '--full-tree', commit, '--', ...roots], 8 * 1024 * 1024);
   const entries = treeEntries(tree);
   await readRecords(git, entries.filter(({ path }) => manifestKind(path)), warnings, ({ path }, bytes) => {
-    const data = parseRecord(bytes, { markdown: true });
+    const { data } = parseRecord(bytes, { markdown: true });
     requireRecord(data.item_key == null || nonempty(data.item_key), 'Invalid manifest item key');
     if (path === 'PROJECT.md') {
       requireRecord(nonempty(data.project), 'Missing or invalid domain project');
@@ -406,7 +415,7 @@ export async function loadSnapshot(coordDir) {
   });
   const seen = new Map();
   await readRecords(git, candidates, warnings, ({ path, location }, bytes) => {
-    const data = parseRecord(bytes, {
+    const { data, testable } = parseRecord(bytes, {
       markdown: path.endsWith('.md'), issue: Boolean(location.states), stem: location.stem,
     });
     const id = data.id ?? (data.schema == null ? location.stem : undefined);
@@ -419,7 +428,7 @@ export async function loadSnapshot(coordDir) {
       throw new InvalidRecord('Duplicate item ID');
     }
     seen.set(id, path);
-    items.set(id, makeItem(data, id, path, location));
+    items.set(id, makeItem(data, id, path, location, testable));
   });
   return { commit, domain, repos, items, warnings };
 }

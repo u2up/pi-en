@@ -58,6 +58,7 @@ shift
 for ref; do coord_write_implementation_ref_yaml '      ' "$ref"; done
 `, 'snapshot-refs', scripts, ...refs.map(({ repo, branch, commit }) => `${repo}:${branch}@${commit}`)], { encoding: 'utf8' });
   write(betaIssue, issue(betaId, 'Done issue', 'done') + `owner: dev
+testable: yes
 testability_note: null
 reviewed: yes
 verified: 0
@@ -243,6 +244,47 @@ test('preserves distinct writer-emitted import IDs that resemble YAML comments',
   }
 });
 
+test('preserves writer-emitted import IDs that resemble YAML collections', async (t) => {
+  const f = fixture(t);
+  seed(f);
+  const ids = ['[draft]', 'draft', '{state: draft}'];
+  const paths = ids.map((id) => coord(f.dir, 'new', '--type', 'todo', '--agent-id', 'dev',
+    '--role', 'developer', '--id', id, `Import ${id}`).trim());
+  f.commit();
+
+  const loaded = await loadSnapshot(f.dir);
+  const todos = [...loaded.items.values()].filter(({ type }) => type === 'todo');
+  assert.deepEqual(rows(todos, false), coord(f.dir, 'list', 'todos').trim().split('\n').sort());
+  assert.deepEqual(loaded.warnings, []);
+  for (const [i, id] of ids.entries()) {
+    assert.equal(paths[i], `todos/${id}.yaml`);
+    assert.equal(loaded.items.get(id).path, paths[i]);
+    assert.equal(coord(f.dir, 'show', '--path', id).trim(), paths[i]);
+    assert.equal(coord(f.dir, 'show', id), readFileSync(join(f.dir, paths[i]), 'utf8'));
+  }
+});
+
+test('requires filename corroboration for collection-like IDs and detects duplicates', async (t) => {
+  const f = fixture(t);
+  seed(f);
+  const writeTodo = (stem, id) => f.write(`todos/${stem}.yaml`,
+    `schema: coordination-item/v1\nid: ${id}\ntype: todo\nbody: Fixture body.\n`);
+  writeTodo('[draft]', '[draft]');
+  writeTodo('duplicate-slug', "'[draft]'");
+  writeTodo('multiline-map', '{state:\n  draft}');
+  writeTodo('unrelated-slug', '[unrelated]');
+  f.commit();
+
+  const loaded = await loadSnapshot(f.dir);
+  assert.equal(loaded.items.size, 8);
+  assert.deepEqual(loaded.warnings, [
+    { path: 'todos/[draft].yaml', reason: 'Duplicate item ID' },
+    { path: 'todos/duplicate-slug.yaml', reason: 'Duplicate item ID' },
+    { path: 'todos/multiline-map.yaml', reason: 'Missing or invalid item ID' },
+    { path: 'todos/unrelated-slug.yaml', reason: 'Missing or invalid item ID' },
+  ]);
+});
+
 test('ignores ordinary YAML ID comments and still rejects real duplicates of a recovered ID', async (t) => {
   const f = fixture(t);
   seed(f);
@@ -313,6 +355,50 @@ test('validates issue flags before YAML can normalize their spellings', async (t
   assert.equal(supported.verification_blocked, false);
   assert.deepEqual(load.warnings, warnings);
   assert.equal(load.items.size, 9);
+});
+
+test('validates generated item testability while allowing legacy items without it', async (t) => {
+  const f = fixture(t);
+  seed(f);
+  const id = (n) => `SNAP-ISS-20261219-130008-${String(n).padStart(3, '0')}`;
+  const newIssue = (...args) => coord(f.dir, 'new', '--repo-id', 'alpha', '--agent-id', 'dev', ...args).trim();
+  const yesPath = newIssue('--id', id(1), 'Testable issue');
+  const noPath = newIssue('--id', id(2), '--testable', 'no', '--testability-note', 'Covered by review.', 'Review-only issue');
+  const template = readFileSync(join(f.dir, yesPath), 'utf8').replace(/^testable: yes\ntestability_note: null\n/m, '');
+  const invalid = 'Invalid testability declaration';
+  const missing = 'Generated item is missing a testability declaration';
+  const needsNote = 'Non-testable item must have a nonempty testability note';
+  const expected = [
+    ['', missing],
+    ['testable: null\n', missing],
+    ['testable: 01\n', invalid],
+    ['testable: [yes]\n', invalid],
+    ['testable: no\n', needsNote],
+    ['testable: no\ntestability_note: "  "\n', needsNote],
+    ['testable: 0\ntestability_note: [rationale]\n', needsNote],
+  ].map(([declaration, reason], i) => {
+    const path = yesPath.replace(id(1), id(i + 3));
+    f.write(path, template.replace(id(1), id(i + 3)) + declaration);
+    return { path, reason };
+  });
+  const legacyPath = 'repos/alpha/issues/open/legacy-declaration.yaml';
+  f.write(legacyPath, issue('legacy-declaration', 'Legacy declaration', 'open') +
+    'testable: "FaLsE"\ntestability_note: Checked by review.\n');
+  const todoId = 'SNAP-TODO-20261219-130008-001';
+  const todoPath = `todos/${todoId}.yaml`;
+  f.write(todoPath, `id: ${todoId}\ntype: todo\nstatus: open\nbody: Fixture body.\n`);
+  expected.push({ path: todoPath, reason: missing });
+  f.commit();
+
+  const loaded = await loadSnapshot(f.dir);
+  assert.deepEqual(loaded.warnings, expected);
+  assert.equal(loaded.items.size, 11);
+  assert.equal(loaded.items.get(id(1)).testable, 'yes');
+  assert.equal(loaded.items.get(id(2)).path, noPath);
+  assert.equal(loaded.items.get(id(2)).testable, 'no');
+  assert.equal(loaded.items.get(id(2)).testability_note, 'Covered by review.');
+  assert.equal(loaded.items.get('legacy-declaration').testable, 'FaLsE');
+  assert.equal(loaded.items.get('alpha-issue').testable, undefined);
 });
 
 test('rejects missing implementation ref names and commits that are not full 40-digit hex hashes', async (t) => {
@@ -474,7 +560,7 @@ messages:
   for (const [i, [contents, reason]] of broken.entries()) {
     const id = `SNAP-ISS-20261219-130002-00${i + 1}`;
     const path = `repos/beta/issues/done/${id}.yaml`;
-    f.write(path, issue(id, 'Broken issue', 'done') + contents);
+    f.write(path, issue(id, 'Broken issue', 'done') + 'testable: yes\n' + contents);
     expected.push({ path, reason });
   }
   f.commit();
@@ -628,7 +714,7 @@ messages:
     // isolate contradictions in the event and message entries themselves.
     const id = i === 0 ? 'SNAP-ISS-20261219-130003-001' : `inconsistent-history-${i + 1}`;
     const path = `repos/beta/issues/done/${id}.yaml`;
-    f.write(path, issue(id, 'Inconsistent issue', 'done') + contents);
+    f.write(path, issue(id, 'Inconsistent issue', 'done') + 'testable: yes\n' + contents);
     return { path, reason: 'Contradictory history links' };
   });
   f.commit();
