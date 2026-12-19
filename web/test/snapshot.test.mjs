@@ -491,6 +491,10 @@ test('ignored tree entries do not spend the supported-path enumeration budget', 
     const after = await loadSnapshot(f.dir);
     assert.deepEqual(after, { ...before, commit: f.git('rev-parse', 'HEAD') });
   }
+  // Valid repo-directory names are not records without ordinary manifests.
+  // Beta sorts after these paths and must still be found across batches.
+  addEntries(10_001, (i) => `repos/archive${i}/${i % 2 ? 'README.md' : 'REPO.md/README.md'}`);
+  assert.deepEqual(await loadSnapshot(f.dir), { ...before, commit: f.git('rev-parse', 'HEAD') });
   addEntries(10_001, (i) => `notes/supported-${i}.yaml`);
   await assert.rejects(loadSnapshot(f.dir), /exceeds the record count limit/);
 });
@@ -790,25 +794,34 @@ test('snapshot compatibility matrix against coordination writers and candidate g
     ['note', 'note', ['--status', '0007', '--priority', '0007']],
   ];
   const modern = Object.fromEntries(kinds.map(([key, type, options]) => [key, create(type, options)]));
-  const imports = ['0007', 'true', 'NuLl', '[draft]', '{phase: draft}', 'draft #12', 'draft', '#13', 'legacy:handoff', '|-', '>+']
-    .map((id) => create('todo', ['--id', id], `Import ${id}`));
+  const imports = [
+    '0007', 'true', 'NuLl', '[draft]', '{phase: draft}', 'draft #12', 'draft', '#13', 'legacy:handoff', '|-', '>+',
+    'phase: draft', '- draft', '&draft', '*draft', '!draft',
+  ].map((id) => create('todo', ['--id', id], `Import ${id}`));
   const claimed = ['null', 'NULL'].map((agent) => [agent, create('issue', ['--repo-id', 'alpha'], `Claim by ${agent}`)]);
   const unassigned = create('issue', ['--repo-id', 'alpha'], 'No claim event yet');
   f.write(unassigned.path, changeField(unassigned.text, 'status', 'claimed'));
   checkCandidate(f.dir, unassigned.path);
   const open = create('issue', ['--repo-id', 'beta'], 'Writer lifecycle issue');
-  const lifecycle = (command, ...args) => coord(f.dir, command, '--repo-id', 'beta', '--agent-id', command === 'claim' ? 'null' : 'dev',
-    '--role', 'developer', '--no-pull', '--no-push', ...args, open.id).trim().split('\n').at(-1);
+  const reopened = create('issue', ['--repo-id', 'beta'], 'Writer review rejection');
+  const lifecycle = (command, agent, id, ...args) => coord(f.dir, command, '--repo-id', 'beta', '--agent-id', agent,
+    '--role', 'developer', '--no-pull', '--no-push', ...args, id).trim().split('\n').at(-1);
   const evidence = [...refs, ...['{draft}', '#topic'].map((branch) => ({ repo: 'beta', branch, commit: 'd'.repeat(40) }))];
   f.commit();
   for (const [agent, { id }] of claimed) {
     coord(f.dir, 'claim', '--repo-id', 'alpha', '--agent-id', agent, '--role', 'developer', '--no-pull', '--no-push', id);
   }
-  lifecycle('claim');
-  lifecycle('done', ...evidence.flatMap(({ repo, branch, commit }) => ['--implementation-ref', `${repo}:${branch}@${commit}`]));
-  lifecycle('review');
-  lifecycle('verify', '--result', 'Fixture checks passed.');
-  modern.closed = record(lifecycle('close'));
+  lifecycle('claim', 'null', open.id);
+  const donePath = lifecycle('done', 'null', open.id,
+    ...evidence.flatMap(({ repo, branch, commit }) => ['--implementation-ref', `${repo}:${branch}@${commit}`]));
+  assert.match(read(donePath), /^owner: null$/m);
+  const done = (await loadSnapshot(f.dir)).items.get(open.id);
+  lifecycle('review', 'dev', open.id);
+  const reviewed = (await loadSnapshot(f.dir)).items.get(open.id);
+  lifecycle('verify', 'dev', open.id, '--result', 'Fixture checks passed.');
+  modern.closed = record(lifecycle('close', 'dev', open.id));
+  lifecycle('done', 'null', reopened.id);
+  lifecycle('review', 'dev', reopened.id, '--fail');
 
   const legacy = [
     ['repos/alpha/issues/open/old-issue-slug.md', 'old-issue', 'issues', 'open', 'issue'],
@@ -832,7 +845,7 @@ test('snapshot compatibility matrix against coordination writers and candidate g
   await t.test('writer output, import IDs, evidence labels and legacy records agree with list/show', () => {
     assert.equal(valid.commit, goodCommit);
     assert.deepEqual(valid.warnings, []);
-    assert.equal(valid.items.size, Object.keys(modern).length + imports.length + legacy.length + claimed.length + 2);
+    assert.equal(valid.items.size, Object.keys(modern).length + imports.length + legacy.length + claimed.length + 3);
     assert.deepEqual([...valid.repos.keys()], ['alpha', 'beta']);
     assertCliParity(f.dir, valid);
     for (const [key, type] of kinds) assert.equal(valid.items.get(modern[key].id).type, type);
@@ -866,7 +879,7 @@ test('snapshot compatibility matrix against coordination writers and candidate g
     assert.deepEqual(closed.events.find(({ type }) => type === 'done').implementation_refs, evidence);
   });
 
-  await t.test('only claim evidence recovers null-like ownership', () => {
+  await t.test('claim and done evidence preserve null-like ownership until it is cleared', () => {
     for (const [agent, { id, path }] of claimed) {
       const item = valid.items.get(id);
       assert.match(read(path), new RegExp(`^owner: ${agent}$`, 'm'));
@@ -878,8 +891,17 @@ test('snapshot compatibility matrix against coordination writers and candidate g
     }
     assert.equal(valid.items.get(unassigned.id).owner, null);
     assert.equal(valid.items.get(unassigned.id).events[0].actor.id, 'null');
-    assert.equal(valid.items.get(modern.closed.id).events.find(({ type }) => type === 'claimed').owner, 'null');
-    assert.equal(valid.items.get(modern.closed.id).owner, 'dev');
+    assert.equal(done.events.at(-1).actor.id, 'null');
+    assert.equal(done.owner, 'null');
+    assert.equal(reviewed.events.at(-1).actor.id, 'dev');
+    assert.equal(reviewed.owner, 'null');
+    const closed = valid.items.get(modern.closed.id);
+    assert.equal(closed.events.find(({ type }) => type === 'claimed').owner, 'null');
+    assert.equal(closed.owner, 'null');
+    const rejected = valid.items.get(reopened.id);
+    assert.equal(rejected.events.find(({ type }) => type === 'done').actor.id, 'null');
+    assert.equal(rejected.status, 'open');
+    assert.equal(rejected.owner, null);
   });
 
   // Each negative starts from the same valid writer file for its type.
@@ -895,6 +917,7 @@ test('snapshot compatibility matrix against coordination writers and candidate g
     ['id blank without schema', 'todo', { id: '', schema: null }, missingId, /missing id/],
     ['id is an uncorroborated sequence', 'todo', { id: '[not-an-import]' }, missingId, false],
     ['id is an uncorroborated mapping', 'todo', { id: '{phase: draft}' }, missingId, false],
+    ['id is an uncorroborated anchor', 'todo', { id: '&not-an-import' }, missingId, false],
     ['id is an uncorroborated block indicator', 'todo', { id: '|-' }, missingId, false],
     ['id is a block with content', 'todo', { id: '|-\n  not-an-import' }, missingId, false],
     ['generated ID in wrong filename', 'todo', { id: 'SNAP-TODO-20261219-130009-999' }, 'Item ID does not match its filename', false],
@@ -983,11 +1006,26 @@ test('snapshot compatibility matrix against coordination writers and candidate g
       expected.set(path, { reason: 'Requirement or TODO must have a nonempty body', label: `${key}: Markdown fallback is legacy-only` });
     }
     // Even when IDs came from the writer, two claimants are ambiguous.
-    const duplicate = imports.find(({ id }) => id === '[draft]');
-    const duplicatePath = 'todos/duplicate-slug.yaml';
-    f.write(duplicatePath, changeField(duplicate.text, 'id', "'[draft]'"));
-    for (const path of [duplicate.path, duplicatePath]) {
-      expected.set(path, { reason: 'Duplicate item ID', label: 'duplicate of a writer import' });
+    const duplicateIds = new Set(['[draft]', 'phase: draft']);
+    for (const duplicate of imports.filter(({ id }) => duplicateIds.has(id))) {
+      const duplicatePath = `todos/duplicate-${expected.size}.yaml`;
+      f.write(duplicatePath, changeField(duplicate.text, 'id', JSON.stringify(duplicate.id)));
+      for (const path of [duplicate.path, duplicatePath]) {
+        expected.set(path, { reason: 'Duplicate item ID', label: `duplicate of writer import ${duplicate.id}` });
+      }
+    }
+    // Corroboration grants only the literal ID, not an exemption from YAML
+    // validation for duplicate keys or unrelated structured metadata.
+    const invalidMapping = 'Invalid or ambiguous YAML mapping';
+    for (const [stem, field, extra, reason] of [
+      ['- ambiguous', '- ambiguous', 'id: second\n', invalidMapping],
+      ['&invalid', '&invalid', 'related: [unterminated\n', invalidMapping],
+      ['|', '|\n  Not a single-line import ID', '', missingId],
+      ['legacy-uncorroborated', '&legacy-anchor', '', missingId],
+    ]) {
+      const path = `todos/${stem}.yaml`;
+      f.write(path, `id: ${field}\ntype: todo\nbody: Fixture body.\n${extra}`);
+      expected.set(path, { reason, label: `invalid ID or mapping in ${stem}` });
     }
     const commit = f.commit();
     const loaded = await loadSnapshot(f.dir);
@@ -996,7 +1034,7 @@ test('snapshot compatibility matrix against coordination writers and candidate g
     assert.deepEqual([...expected].map(([path, { label }]) => [label, actual.get(path)]),
       [...expected.values()].map(({ label, reason }) => [label, reason]));
     assert.equal(loaded.warnings.length, expected.size);
-    assert.deepEqual([...loaded.items.keys()].sort(), [...valid.items.keys()].filter((id) => id !== duplicate.id).sort());
+    assert.deepEqual([...loaded.items.keys()].sort(), [...valid.items.keys()].filter((id) => !duplicateIds.has(id)).sort());
     assert.doesNotMatch(JSON.stringify(loaded.warnings), new RegExp(marker));
   });
 });

@@ -46,51 +46,63 @@ function gitReader(cwd) {
       child.stdin.on('error', () => {});
       child.stdin.end(input);
     }),
-    list: (commit, paths) => spawn('git', argv('ls-tree', '-z', '--full-tree', commit, '--', ...paths), {
-      cwd, env, stdio: ['ignore', 'pipe', 'ignore'], signal: AbortSignal.timeout(gitTimeout),
-    }),
+    list: (commit, paths, signal = AbortSignal.timeout(gitTimeout)) =>
+      spawn('git', argv('ls-tree', '-z', '--full-tree', commit, '--', ...paths), {
+        cwd, env, stdio: ['ignore', 'pipe', 'ignore'], signal,
+      }),
   };
+}
+
+async function* listTreeEntries(list, commit, paths) {
+  const child = list(commit, paths);
+  const closed = new Promise((resolve) => child.once('close', resolve));
+  child.on('error', () => {}); // Spawn failure or timeout also closes with a nonzero status.
+  let pending = Buffer.alloc(0);
+  try {
+    for await (const chunk of child.stdout) {
+      const output = pending.length ? Buffer.concat([pending, chunk]) : chunk;
+      let start = 0;
+      for (let end; (end = output.indexOf(0, start)) !== -1; start = end + 1) {
+        const line = output.toString('utf8', start, end);
+        const tab = line.indexOf('\t');
+        const path = line.slice(tab + 1);
+        if (tab < 0 || path.includes('\ufffd')) continue;
+        const [mode, type, oid] = line.slice(0, tab).split(' ');
+        yield { entry: { path, mode, type, oid }, length: end - start + 1 };
+      }
+      pending = output.subarray(start);
+      if (pending.length > treeBytes) throw new Error('Invalid coordination Git tree entry');
+    }
+    if ((await closed) !== 0 || pending.length) throw new Error('Unable to read coordination snapshot with git ls-tree');
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill();
+    await closed;
+  }
 }
 
 async function treeEntries(list, commit, paths, select) {
   const entries = [];
   let bytes = 0;
-  // Use only exact files and shallow directory pathspecs. Git ls-tree does
-  // not support glob pathspecs; filter the emitted children before buffering
-  // them so unsupported filenames cannot exhaust the result budget either.
-  const pathBatch = 128;
-  for (let i = 0; i < paths.length; i += pathBatch) {
-    const child = list(commit, paths.slice(i, i + pathBatch));
-    const closed = new Promise((resolve) => child.once('close', resolve));
-    child.on('error', () => {}); // Spawn failure or timeout also closes with a nonzero status.
-    let pending = Buffer.alloc(0);
-    try {
-      for await (const chunk of child.stdout) {
-        const output = pending.length ? Buffer.concat([pending, chunk]) : chunk;
-        let start = 0;
-        for (let end; (end = output.indexOf(0, start)) !== -1; start = end + 1) {
-          const line = output.toString('utf8', start, end);
-          const tab = line.indexOf('\t');
-          const path = line.slice(tab + 1);
-          if (tab < 0 || path.includes('\ufffd')) continue;
-          const [mode, type, oid] = line.slice(0, tab).split(' ');
-          const entry = select({ path, mode, type, oid });
-          if (entry === undefined) continue;
-          if (!oidPattern.test(oid)) throw new Error('Invalid coordination Git tree entry');
-          bytes += end - start + 1;
-          if (bytes > treeBytes) throw new Error('Coordination snapshot exceeds the tree listing limit');
-          if (entries.length >= recordCount) throw new Error('Coordination snapshot exceeds the record count limit');
-          entries.push(entry);
-        }
-        pending = output.subarray(start);
-        if (pending.length > treeBytes) throw new Error('Invalid coordination Git tree entry');
-      }
-      if ((await closed) !== 0 || pending.length) throw new Error('Unable to read coordination snapshot with git ls-tree');
-    } finally {
-      if (child.exitCode === null && child.signalCode === null) child.kill();
-      await closed;
+  let batch = [];
+  // Use only exact files and shallow directory pathspecs. Apply the record
+  // budget after selecting supported paths, not to discovery candidates.
+  const collect = async () => {
+    for await (const { entry, length } of listTreeEntries(list, commit, batch)) {
+      const selected = select(entry);
+      if (selected === undefined) continue;
+      if (!oidPattern.test(entry.oid)) throw new Error('Invalid coordination Git tree entry');
+      bytes += length;
+      if (bytes > treeBytes) throw new Error('Coordination snapshot exceeds the tree listing limit');
+      if (entries.length >= recordCount) throw new Error('Coordination snapshot exceeds the record count limit');
+      entries.push(selected);
     }
+    batch = [];
+  };
+  for await (const path of paths) {
+    batch.push(path);
+    if (batch.length === 128) await collect();
   }
+  if (batch.length) await collect();
   return entries;
 }
 
@@ -173,9 +185,9 @@ function preserveTextFields(map, keys, options) {
   for (const key of keys) preserveText(mapField(map, key), options);
 }
 
-function preserveCoordText(root) {
+function preserveCoordText(root, issue) {
   // Allow the literal null only where the writer output identifies a label.
-  // Optional metadata stays null unless a claim corroborates the owner.
+  // Optional metadata stays null unless lifecycle evidence corroborates it.
   const labels = { allowNullLabel: true };
   preserveTextFields(root, ['id', 'type', 'title', 'owner', 'category', 'status', 'priority', 'testability_note']);
   preserveTextFields(root, ['project', 'repo_id', 'requirement_key'], labels);
@@ -186,51 +198,65 @@ function preserveCoordText(root) {
     for (const node of sequenceItems(mapField(root, key))) preserveText(node, labels);
   }
   preserveTextFields(mapField(root, 'current'), ['event', 'message']);
-  let claimedOwner;
+  let assignment;
   for (const event of sequenceItems(mapField(root, 'events'))) {
     preserveTextFields(event, ['id', 'type', 'at', 'message', 'owner']);
     const actor = mapField(event, 'actor');
     preserveTextFields(actor, ['id'], labels);
     preserveTextFields(actor, ['role']);
-    if (mapField(event, 'type')?.value === 'claimed') {
+    const type = mapField(event, 'type')?.value;
+    const actorId = mapField(actor, 'id')?.value;
+    if (type === 'claimed') {
       const owner = mapField(event, 'owner');
-      const actorId = mapField(actor, 'id')?.value;
       // The claim writer emits the same agent in actor.id and owner.
       preserveText(owner, { allowNullLabel: actorId === owner?.source });
-      claimedOwner = owner?.value === actorId ? actorId : undefined;
+      assignment = owner?.value === actorId ? { type, actorId } : undefined;
+    } else if (type === 'done') {
+      // Done assigns the actor as owner. Review, verification and close do
+      // not reassign the owner unless they send the issue back to open.
+      assignment = { type, actorId };
+    } else if (['opened', 'review_failed', 'verification_failed'].includes(type)) {
+      assignment = undefined;
     }
     for (const ref of sequenceItems(mapField(event, 'implementation_refs'))) {
       preserveTextFields(ref, ['repo', 'branch'], labels);
       preserveTextFields(ref, ['commit']);
     }
   }
-  if (mapField(root, 'status')?.value === 'claimed') {
+  const status = mapField(root, 'status')?.value;
+  if (issue && assignment && assignment.type === (status === 'closed' ? 'done' : status)) {
     const owner = mapField(root, 'owner');
-    preserveText(owner, { allowNullLabel: claimedOwner === owner?.source });
+    preserveText(owner, { allowNullLabel: assignment.actorId === owner?.source });
   }
   for (const message of sequenceItems(mapField(root, 'messages'))) preserveTextFields(message, ['id', 'event']);
 }
 
-function preserveLiteralItemId(root, yaml, stem) {
-  const node = mapField(root, 'id');
-  const plainWithComment = isScalar(node) && node.type === 'PLAIN' && node.comment != null;
-  const flowCollection = (isSeq(node) || isMap(node)) && node.flow;
-  const blockScalar = isScalar(node) && (node.type === 'BLOCK_LITERAL' || node.type === 'BLOCK_FOLDED');
-  if (!plainWithComment && !flowCollection && !blockScalar) return;
-  const [start, end] = node.range;
-  const lineStart = yaml.lastIndexOf('\n', start - 1) + 1;
-  const newline = yaml.indexOf('\n', start);
-  const lineEnd = newline < 0 ? yaml.length : newline;
-  // coord-new writes literal `id: ${id}`. Only recover a YAML-looking
-  // token when the entire writer line matches the filename and the value
-  // stays on that line (the block header range includes its newline).
-  if (end <= (blockScalar && newline >= 0 ? lineEnd + 1 : lineEnd) &&
-      (!plainWithComment || /^[ \t]*#/.test(yaml.slice(end, lineEnd))) &&
-      yaml.slice(lineStart, lineEnd).replace(/\r$/, '') === `id: ${stem}`) {
-    root.set('id', stem);
-  } else {
-    requireRecord(!blockScalar, 'Missing or invalid item ID');
+const parseYaml = (yaml) => parseDocument(yaml, { schema: 'core', stringKeys: true, prettyErrors: false });
+
+function parseItemMapping(yaml, stem) {
+  // coord-new writes `id: ${id}` without quoting, even if the spelling is
+  // not valid YAML. Only quote an exact writer line corroborated by the
+  // filename. The writer does not accept plain YAML null tokens as IDs.
+  if (isItemId(stem) && !generatedIdPattern.test(stem) && !/^(?:null|Null|NULL|~)$/.test(stem)) {
+    for (const { 0: line, index } of yaml.matchAll(/^id: [^\r\n]*/gm)) {
+      if (line !== `id: ${stem}`) continue;
+      // Ordinary quoted YAML IDs, including ones with comments, retain
+      // their decoded meaning even if the filename repeats the whole line.
+      if (/^['"]/.test(stem)) {
+        const quoted = parseYaml(line);
+        const node = mapField(quoted.contents, 'id');
+        if (!quoted.errors.length && ['QUOTE_SINGLE', 'QUOTE_DOUBLE'].includes(node?.type)) break;
+      }
+      const valueStart = index + 'id: '.length;
+      const normalized = `${yaml.slice(0, valueStart)}'${stem.replaceAll("'", "''")}'${yaml.slice(index + line.length)}`;
+      const doc = parseYaml(normalized);
+      if (!doc.errors.length && mapField(doc.contents, 'id')?.range?.[0] === valueStart) {
+        return { doc, yaml: normalized };
+      }
+      break;
+    }
   }
+  return { doc: parseYaml(yaml), yaml };
 }
 
 function flagSpelling(node, key, yaml) {
@@ -264,7 +290,7 @@ function parseRecord(bytes, { markdown, issue = false, stem }) {
   let data;
   let testable = null;
   try {
-    const doc = parseDocument(yaml, { schema: 'core', stringKeys: true, prettyErrors: false });
+    const { doc, yaml: parsedYaml } = parseItemMapping(yaml, stem);
     requireRecord(isMap(doc.contents) && !doc.errors.length && !doc.warnings.length, 'Invalid or ambiguous YAML mapping');
     visit(doc, (_key, node, parents) => {
       requireRecord(parents.length <= 40, 'YAML nesting is too deep');
@@ -273,14 +299,15 @@ function parseRecord(bytes, { markdown, issue = false, stem }) {
         requireRecord(!['__proto__', 'constructor', 'prototype', '<<'].includes(node.key.value), 'Unsupported YAML mapping key');
       }
     });
-    preserveCoordText(doc.contents);
+    preserveCoordText(doc.contents, issue);
     if (stem !== undefined) {
-      preserveLiteralItemId(doc.contents, yaml, stem);
-      testable = flagSpelling(mapField(doc.contents, 'testable'), 'testable', yaml);
+      const id = mapField(doc.contents, 'id');
+      requireRecord(!id?.anchor && !['BLOCK_LITERAL', 'BLOCK_FOLDED'].includes(id?.type), 'Missing or invalid item ID');
+      testable = flagSpelling(mapField(doc.contents, 'testable'), 'testable', parsedYaml);
     }
     data = doc.toJS({ maxAliasCount: 0 });
     if (issue) {
-      for (const key of issueFlagKeys) data[key] = flagSpelling(mapField(doc.contents, key), key, yaml);
+      for (const key of issueFlagKeys) data[key] = flagSpelling(mapField(doc.contents, key), key, parsedYaml);
     }
   } catch (error) {
     if (error instanceof InvalidRecord) throw error;
@@ -293,10 +320,13 @@ function parseRecord(bytes, { markdown, issue = false, stem }) {
   return { data, testable, markdownBody: body };
 }
 
-function repositoryDirectory({ path, mode, type }) {
-  if (type !== 'tree' || mode !== '040000') return;
-  const repoId = path.slice('repos/'.length);
-  if (path.startsWith('repos/') && repoPattern.test(repoId) && !repoId.includes('..')) return repoId;
+async function* manifestPathspecs(list, commit) {
+  yield 'PROJECT.md';
+  for await (const { entry: { path, mode, type } } of listTreeEntries(list, commit, ['repos/'])) {
+    if (type !== 'tree' || mode !== '040000' || !path.startsWith('repos/')) continue;
+    const repoId = path.slice('repos/'.length);
+    if (repoPattern.test(repoId) && !repoId.includes('..')) yield `${path}/REPO.md`;
+  }
 }
 
 function itemLocation(path, repos) {
@@ -446,7 +476,7 @@ function makeItem({ data, testable: testableSpelling, markdownBody }, id, path, 
  * filename ID, and legacy history may omit links. Unresolved related-item
  * IDs stay visible. Writer spelling is retained for textual labels; IDs
  * resembling YAML syntax need filename corroboration, and a null-like
- * claimed owner needs explicit matching claim evidence.
+ * owner needs matching claim or completion evidence.
  */
 export async function loadSnapshot(coordDir) {
   if (!nonempty(coordDir)) throw new Error('A coordination checkout directory is required');
@@ -463,10 +493,12 @@ export async function loadSnapshot(coordDir) {
   const repos = new Map();
   const items = new Map();
   let domain = null;
-  const repoIds = await treeEntries(list, commit, ['repos/'], repositoryDirectory);
-  const manifestPaths = new Set(['PROJECT.md', ...repoIds.map((id) => `repos/${id}/REPO.md`)]);
-  const manifests = await treeEntries(list, commit, [...manifestPaths], (entry) => {
-    if (ordinaryBlob(entry) && manifestPaths.has(entry.path)) return entry;
+  // Stream repo candidates into exact manifest lookups. A shared deadline
+  // bounds discovery without accumulating or charging manifestless repos.
+  const discoveryDeadline = AbortSignal.timeout(gitTimeout);
+  const listRegistry = (pinned, paths) => list(pinned, paths, discoveryDeadline);
+  const manifests = await treeEntries(listRegistry, commit, manifestPathspecs(listRegistry, commit), (entry) => {
+    if (ordinaryBlob(entry) && (entry.path === 'PROJECT.md' || /^repos\/[^/]+\/REPO\.md$/.test(entry.path))) return entry;
   });
   await readRecords(git, manifests, warnings, ({ path }, bytes) => {
     const { data } = parseRecord(bytes, { markdown: true });
