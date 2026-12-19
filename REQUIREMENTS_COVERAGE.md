@@ -58,7 +58,7 @@ This file is generated from active requirement items and `designs/*.md`.
 | RUNTIME-003 | PIEN-FRQ-20260614-180306-001 | designs/nix-runtime.md |
 | RUNTIME-004 | PIEN-FRQ-20260701-110510-001 | designs/host-runtime.md |
 | RUNTIME-005 | PIEN-FRQ-20260701-110512-001 | designs/host-runtime.md |
-| INSTALL-001 | PIEN-FRQ-20260701-182129-001 | designs/host-runtime.md |
+| INSTALL-001 | PIEN-FRQ-20260701-182129-001 | designs/host-runtime.md, designs/pien-web.md |
 | RUNTIME-006 | PIEN-FRQ-20260720-094621-001 | designs/nix-runtime.md |
 | RUNTIME-007 | PIEN-FRQ-20260810-165351-001 | designs/nix-runtime.md |
 | INSTALL-002 | PIEN-FRQ-20260702-064100-001 | designs/host-runtime.md |
@@ -96,7 +96,7 @@ This file is generated from active requirement items and `designs/*.md`.
 | BHV-002 | PIEN-FRQ-20261024-215016-001 | designs/behavior-specifications.md |
 | CMD-027 | PIEN-FRQ-20260720-091901-001 | designs/nix-runtime.md |
 | BHV-005 | PIEN-FRQ-20261025-054332-001 | designs/behavior-specifications.md |
-| CMD-028 | PIEN-FRQ-20260725-125507-001 | designs/pien-command-namespace.md |
+| CMD-028 | PIEN-FRQ-20260725-125507-001 | designs/pien-command-namespace.md, designs/pien-web.md |
 | CMD-029 | PIEN-FRQ-20261125-192003-001 | designs/pien-command-namespace.md |
 | BHV-006 | PIEN-FRQ-20261025-072024-001 | designs/behavior-specifications.md |
 | PATH-004 | PIEN-FRQ-20260612-210000-051 | designs/bubblewrap-sandbox.md |

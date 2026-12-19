@@ -11,9 +11,10 @@ Usage:
 Options:
   --output PATH  Archive to write; default: pi-en-release.tar.gz in the
                  repository root.
-  --fetch        Run 'npm ci --prefix web --omit=dev --ignore-scripts' to
-                 populate web/node_modules before packaging. Without it the
-                 locked dependencies must already be installed.
+  --fetch        Always run 'npm ci --prefix web --omit=dev
+                 --ignore-scripts' to reinstall web/node_modules before
+                 packaging, so a stale tree is never packaged. Without it
+                 the locked dependencies must already be installed.
   -h, --help     Show this help.
 
 The archive contains the non-Nix payload directories scripts/, role-manager/,
@@ -66,17 +67,18 @@ if [ ! -f "$web_source/cli.mjs" ] || [ ! -f "$web_source/package-lock.json" ]; t
   exit 1
 fi
 
-if [ ! -d "$web_source/node_modules" ]; then
-  if [ "$fetch" = "1" ]; then
-    command -v npm >/dev/null 2>&1 || {
-      echo "pi-en-build-release: npm is required for --fetch" >&2
-      exit 127
-    }
-    ( cd "$repo_root" && npm ci --prefix web --omit=dev --ignore-scripts )
-  else
-    echo "pi-en-build-release: web/node_modules is missing; run 'npm ci --prefix web --ignore-scripts' or pass --fetch" >&2
-    exit 1
-  fi
+if [ "$fetch" = "1" ]; then
+  # Always reinstall under --fetch: a pre-existing tree could be stale or
+  # contaminated with development dependencies, and must not be packaged as
+  # the pinned production bundle.
+  command -v npm >/dev/null 2>&1 || {
+    echo "pi-en-build-release: npm is required for --fetch" >&2
+    exit 127
+  }
+  ( cd "$repo_root" && npm ci --prefix web --omit=dev --ignore-scripts )
+elif [ ! -d "$web_source/node_modules" ]; then
+  echo "pi-en-build-release: web/node_modules is missing; run 'npm ci --prefix web --ignore-scripts' or pass --fetch" >&2
+  exit 1
 fi
 
 if [ -z "$output" ]; then

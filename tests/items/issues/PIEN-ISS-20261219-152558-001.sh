@@ -62,6 +62,26 @@ if grep -qx 'pi-en-release/web/test/cli.test.mjs' "$workdir/release.list"; then
   exit 1
 fi
 
+# --fetch must reinstall with npm ci even when web/node_modules already exists,
+# so a stale or dev-contaminated tree is never packaged as pinned dependencies.
+fetch_farm="$workdir/fetch-bin"
+mkdir -p "$fetch_farm"
+fake_npm_log="$workdir/fake-npm.log"
+cat > "$fetch_farm/npm" <<'SH'
+#!/usr/bin/env bash
+printf 'npm invoked: %s\n' "$*" >> "$PIEN_FAKE_NPM_LOG"
+exit 0
+SH
+chmod +x "$fetch_farm/npm"
+rm -f "$fake_npm_log"
+PIEN_FAKE_NPM_LOG="$fake_npm_log" PATH="$fetch_farm:$PATH" \
+  "$repo_root/scripts/pi-en-build-release" \
+  --fetch --output "$workdir/pi-en-fetch-release.tar.gz" >/dev/null
+if ! grep -q 'npm invoked: ci --prefix web' "$fake_npm_log" 2>/dev/null; then
+  echo 'pi-en-build-release --fetch did not run npm ci with an existing web/node_modules' >&2
+  exit 1
+fi
+
 # Install from the archive with no npm on PATH. The installer must place the
 # managed Web tree and wrapper and record every path in the manifest.
 prefix="$workdir/prefix"
