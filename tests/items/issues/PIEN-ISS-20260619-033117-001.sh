@@ -7,21 +7,14 @@ cd "$repo_root"
 
 flake=flake.nix
 
-# diffutils provides diff and diff3; patch provides patch. Keep them scoped to
-# the development shell rather than the packaged runtime closure.
-test_grep 'mkDevShellTools = pkgs:' "$flake"
-test_grep 'diffutils' "$flake"
-test_grep 'patch' "$flake"
+# diffutils is now in the sandbox runtime, but patch is still devshell-only.
+devshell_tools="$(sed -n '/^      mkDevShellTools = pkgs:/,/;$/p' "$flake")"
+grep -qw patch <<<"$devshell_tools" || test_fail 'patch is missing from mkDevShellTools'
 test_grep 'packages = (mkRuntime pkgs) ++ (mkDevShellTools pkgs) ++ \[' "$flake"
-test_grep 'mkDevShellTools' "$flake"
 
-runtime_block="$(awk '
-  /mkRuntime = pkgs:/ { in_runtime = 1 }
-  in_runtime { print }
-  in_runtime && /^        \];$/ { exit }
-' "$flake")"
-if printf '%s\n' "$runtime_block" | grep -Eq '^          (diffutils|patch)$'; then
-  test_fail 'diffutils/patch were added to mkRuntime instead of devshell-only tooling'
+runtime_block="$(sed -n '/^      mkBehaviorRuntimeBase = pkgs:/,/;$/p; /^      mkRuntime = pkgs:/,/;$/p' "$flake")"
+if grep -qw patch <<<"$runtime_block"; then
+  test_fail 'patch was added to mkRuntime instead of devshell-only tooling'
 fi
 
 # README documents the smoke command contributors can run from a machine with

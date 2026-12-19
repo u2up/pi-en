@@ -428,6 +428,7 @@ The shell prompt must be prefixed with `(nix-dev)`. The shell must export
 - `bubblewrap`
 - `cacert`
 - `coreutils`
+- `diffutils`
 - `fd`
 - `findutils`
 - `gawk`

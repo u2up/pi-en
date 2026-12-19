@@ -504,12 +504,13 @@ When you enter the devshell, select `--runtime nix`, run `nix run`, or consume
 Pi-en as a flake, Nix supplies the pinned runtime tools used by the wrappers:
 
 ```text
-bash bubblewrap cacert coreutils fd findutils gawk git gnugrep gnused
-gnutar gzip jq nodejs ripgrep which
+bash bubblewrap cacert coreutils diffutils fd findutils gawk git gnugrep
+gnused gnutar gzip jq nodejs ripgrep which
 ```
 
-The development shell also includes review and patch utilities for contributor
-workflows:
+`diffutils` provides `diff`, `diff3`, and `cmp` inside the Nix-runtime sandbox.
+`patch` is available only in the development shell, which includes these
+review and patch tools:
 
 ```text
 diff diff3 patch

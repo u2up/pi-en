@@ -61,7 +61,7 @@
         '';
 
       mkRuntime = pkgs:
-        (mkBehaviorRuntimeBase pkgs) ++ [ (mkBehaviorPython pkgs) ];
+        (mkBehaviorRuntimeBase pkgs) ++ [ pkgs.diffutils (mkBehaviorPython pkgs) ];
 
       mkDevShellTools = pkgs:
         with pkgs; [
