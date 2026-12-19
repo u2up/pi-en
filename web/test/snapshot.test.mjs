@@ -359,6 +359,60 @@ messages:
   for (const { path } of expected) assert.ok(![...load.items.values()].some((item) => item.path === path));
 });
 
+test('requires both review and verification flags for closed issues', async (t) => {
+  const f = fixture(t);
+  seed(f);
+  const writeClosed = (id, flags) => {
+    const path = `repos/beta/issues/closed/${id}.yaml`;
+    f.write(path, issue(id, 'Closed issue', 'closed') + flags);
+    return path;
+  };
+  writeClosed('accepted-closed', 'reviewed: yes\nverified: "1"\n');
+  const expected = [
+    'reviewed: false\nverified: false\n',
+    'reviewed: true\nverified: no\n',
+    'reviewed: 0\nverified: true\n',
+    '',
+  ].map((flags, i) => ({
+    path: writeClosed(`unaccepted-closed-${i + 1}`, flags),
+    reason: 'Closed issue must be reviewed and verified',
+  }));
+  f.commit();
+  const load = await loadSnapshot(f.dir);
+  assert.deepEqual(load.warnings, expected);
+  const closed = [...load.items.values()].filter(({ status }) => status === 'closed');
+  assert.deepEqual(closed.map(({ id, reviewed, verified }) => [id, reviewed, verified]), [
+    ['accepted-closed', true, true],
+  ]);
+});
+
+test('requires complete current history for generated issues but not legacy issues', async (t) => {
+  const f = fixture(t);
+  seed(f);
+  const current = 'current: { event: evt-1, message: msg-1 }\n';
+  const events = 'events: [{ id: evt-1, type: done, message: msg-1 }]\n';
+  const messages = 'messages: [{ id: msg-1, event: evt-1, body: Done. }]\n';
+  const expected = [
+    '',
+    events + messages,
+    current + messages,
+    current + events,
+    'current: { event: evt-1 }\n' + events + messages,
+    current + 'events: null\n' + messages,
+  ].map((history, i) => {
+    const id = `SNAP-ISS-20261219-130004-00${i + 1}`;
+    const path = `repos/beta/issues/done/${id}.yaml`;
+    f.write(path, issue(id, 'Incomplete history', 'done') + 'testable: yes\n' + history);
+    return { path, reason: 'Generated issue is missing required history' };
+  });
+  f.write('repos/beta/issues/done/legacy-no-history.yaml', issue('legacy-no-history', 'Legacy done', 'done'));
+  f.commit();
+  const load = await loadSnapshot(f.dir);
+  assert.deepEqual(load.warnings, expected);
+  assert.equal(load.items.size, 9);
+  assert.equal(load.items.get('legacy-no-history').status, 'done');
+});
+
 test('rejects contradictory history links but allows optional legacy links', async (t) => {
   const f = fixture(t);
   seed(f);
@@ -382,7 +436,9 @@ messages:
     withoutCurrent.replaceAll(/, message: msg-\d/g, '').replace('id: msg-2, event: evt-2', 'id: msg-2, event: evt-1'),
   ];
   const expected = broken.map((contents, i) => {
-    const id = `SNAP-ISS-20261219-130003-00${i + 1}`;
+    // Only the generated issue needs a current pointer. The legacy cases
+    // isolate contradictions in the event and message entries themselves.
+    const id = i === 0 ? 'SNAP-ISS-20261219-130003-001' : `inconsistent-history-${i + 1}`;
     const path = `repos/beta/issues/done/${id}.yaml`;
     f.write(path, issue(id, 'Inconsistent issue', 'done') + contents);
     return { path, reason: 'Contradictory history links' };

@@ -232,7 +232,11 @@ function issueFlag(spelling) {
   return false;
 }
 
-function validateHistory(item) {
+function validateHistory(item, requiresHistory) {
+  if (requiresHistory) {
+    requireRecord(item.current?.event != null && item.current?.message != null &&
+      item.events != null && item.messages != null, 'Generated issue is missing required history');
+  }
   const historyIds = { events: new Set(), messages: new Set() };
   for (const [key, ids] of Object.entries(historyIds)) {
     if (item[key] == null) continue;
@@ -281,19 +285,22 @@ function validateHistory(item) {
 }
 
 function makeItem(data, id, path, { stem, repoId, types, states }) {
-  requireRecord(!generatedIdPattern.test(id) || id === stem, 'Item ID does not match its filename');
+  const generated = generatedIdPattern.test(id);
+  requireRecord(!generated || id === stem, 'Item ID does not match its filename');
   const type = canonicalType(data.type);
   requireRecord(types.includes(type), 'Item type does not match its catalog');
   requireRecord(data.status == null || nonempty(data.status), 'Invalid item status');
   requireRecord(['title', 'owner', 'category'].every((key) => data[key] == null || isString(data[key])), 'Invalid item text metadata');
   requireRecord(data.related == null || (Array.isArray(data.related) && data.related.every(isId)), 'Invalid related item IDs');
-  validateHistory(data);
+  validateHistory(data, generated && type === 'issue');
   const status = data.status ?? 'unknown';
   const item = { ...data, id, type, status, repoId, path };
   item.title = data.title || /^# (.+)$/m.exec(data.body ?? '')?.[1] || '(untitled)';
   if (states) {
-    requireRecord(states.includes(status.toLowerCase()), 'Issue status does not match its directory');
+    const state = status.toLowerCase();
+    requireRecord(states.includes(state), 'Issue status does not match its directory');
     for (const key of issueFlagKeys) item[key] = issueFlag(data[key]);
+    requireRecord(state !== 'closed' || (item.reviewed && item.verified), 'Closed issue must be reviewed and verified');
   }
   return item;
 }
