@@ -221,6 +221,48 @@ test('preserves explicit import IDs and related links in CLI-visible records', a
   assert.deepEqual(loaded.warnings, []);
 });
 
+test('preserves distinct writer-emitted import IDs that resemble YAML comments', async (t) => {
+  const f = fixture(t);
+  seed(f);
+  const ids = ['imported #42', 'imported', '#43'];
+  const paths = ids.map((id) => coord(f.dir, 'new', '--type', 'todo', '--agent-id', 'dev',
+    '--role', 'developer', '--id', id, `Import ${id}`).trim());
+  f.commit();
+
+  const loaded = await loadSnapshot(f.dir);
+  const todos = [...loaded.items.values()].filter(({ type }) => type === 'todo');
+  assert.deepEqual(rows(todos, false), coord(f.dir, 'list', 'todos').trim().split('\n').sort());
+  assert.deepEqual(loaded.warnings, []);
+  for (const [i, id] of ids.entries()) {
+    assert.equal(paths[i], `todos/${id}.yaml`);
+    assert.equal(loaded.items.get(id).path, paths[i]);
+    assert.equal(coord(f.dir, 'show', '--path', id).trim(), paths[i]);
+    const shown = coord(f.dir, 'show', id);
+    assert.ok(shown.split('\n').includes(`id: ${id}`));
+    assert.equal(shown, readFileSync(join(f.dir, paths[i]), 'utf8'));
+  }
+});
+
+test('ignores ordinary YAML ID comments and still rejects real duplicates of a recovered ID', async (t) => {
+  const f = fixture(t);
+  seed(f);
+  const writeTodo = (stem, id) => f.write(`todos/${stem}.yaml`,
+    `schema: coordination-item/v1\nid: ${id}\ntype: todo\nbody: Fixture body.\n`);
+  writeTodo('annotated # not part of', 'annotated # not part of the id');
+  writeTodo('"quoted" # also a comment', '"quoted" # also a comment');
+  writeTodo('duplicate #42', 'duplicate #42');
+  writeTodo('other-duplicate-slug', "'duplicate #42'");
+  f.commit();
+
+  const loaded = await loadSnapshot(f.dir);
+  const todoIds = [...loaded.items.values()].filter(({ type }) => type === 'todo').map(({ id }) => id);
+  assert.deepEqual(todoIds.sort(), ['annotated', 'quoted', 'todo']);
+  assert.deepEqual(loaded.warnings, [
+    { path: 'todos/duplicate #42.yaml', reason: 'Duplicate item ID' },
+    { path: 'todos/other-duplicate-slug.yaml', reason: 'Duplicate item ID' },
+  ]);
+});
+
 test('rejects import IDs and related links that are not single printable segments', async (t) => {
   const f = fixture(t);
   seed(f);

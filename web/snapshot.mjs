@@ -163,6 +163,21 @@ function preserveCoordText(root) {
   for (const message of sequenceItems(mapField(root, 'messages'))) preserveTextFields(message, ['id', 'event']);
 }
 
+function preserveCommentedItemId(root, yaml, stem) {
+  const node = mapField(root, 'id');
+  if (!isScalar(node) || node.type !== 'PLAIN' || node.comment == null) return;
+  const [start, end] = node.range;
+  const lineStart = yaml.lastIndexOf('\n', start - 1) + 1;
+  const newline = yaml.indexOf('\n', start);
+  const lineEnd = newline < 0 ? yaml.length : newline;
+  // coord-new writes literal `id: ${id}`. Recover a YAML comment as part
+  // of the ID only when that complete writer line matches the filename.
+  if (/^[ \t]*#/.test(yaml.slice(end, lineEnd)) &&
+      yaml.slice(lineStart, lineEnd).replace(/\r$/, '') === `id: ${stem}`) {
+    node.value = stem;
+  }
+}
+
 function issueFlagSpelling(node, key, yaml) {
   if (node == null || (isScalar(node) && node.value === null)) return null;
   // Preserve the single-line spelling that the CLI examines rather than
@@ -176,7 +191,7 @@ function issueFlagSpelling(node, key, yaml) {
   return node.type === 'QUOTE_SINGLE' || node.type === 'QUOTE_DOUBLE' ? spelling.slice(1, -1) : spelling;
 }
 
-function parseRecord(bytes, { markdown, issue = false }) {
+function parseRecord(bytes, { markdown, issue = false, stem }) {
   let text;
   try {
     text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
@@ -203,6 +218,7 @@ function parseRecord(bytes, { markdown, issue = false }) {
       }
     });
     preserveCoordText(doc.contents);
+    if (stem !== undefined) preserveCommentedItemId(doc.contents, yaml, stem);
     data = doc.toJS({ maxAliasCount: 0 });
     if (issue) {
       for (const key of issueFlagKeys) data[key] = issueFlagSpelling(mapField(doc.contents, key), key, yaml);
@@ -390,7 +406,9 @@ export async function loadSnapshot(coordDir) {
   });
   const seen = new Map();
   await readRecords(git, candidates, warnings, ({ path, location }, bytes) => {
-    const data = parseRecord(bytes, { markdown: path.endsWith('.md'), issue: Boolean(location.states) });
+    const data = parseRecord(bytes, {
+      markdown: path.endsWith('.md'), issue: Boolean(location.states), stem: location.stem,
+    });
     const id = data.id ?? (data.schema == null ? location.stem : undefined);
     requireRecord(isItemId(id), 'Missing or invalid item ID');
     if (seen.has(id)) {
