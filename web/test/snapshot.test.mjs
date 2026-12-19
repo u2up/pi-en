@@ -18,6 +18,7 @@ const refs = [
   { repo: 'beta', branch: '2026', commit: 'a'.repeat(40) },
   { repo: 'beta', branch: '0007', commit: '0'.repeat(39) + '7' },
   { repo: 'beta', branch: 'true', commit: 'b'.repeat(40) },
+  { repo: 'beta', branch: 'null', commit: 'c'.repeat(40) },
 ];
 
 function fixture(t) {
@@ -57,6 +58,7 @@ shift
 for ref; do coord_write_implementation_ref_yaml '      ' "$ref"; done
 `, 'snapshot-refs', scripts, ...refs.map(({ repo, branch, commit }) => `${repo}:${branch}@${commit}`)], { encoding: 'utf8' });
   write(betaIssue, issue(betaId, 'Done issue', 'done') + `owner: dev
+testability_note: null
 reviewed: yes
 verified: 0
 verification_blocked: true
@@ -136,8 +138,11 @@ test('loads the committed two-repo registry and agrees with CLI list and show', 
   assert.equal(alpha.owner, 'dev');
   assert.equal(alpha.verification_blocked, false);
   const beta = load.items.get(betaId);
-  assert.match(coord(f.dir, 'show', betaId), /^        branch: 2026$/m);
+  const shown = coord(f.dir, 'show', betaId);
+  assert.match(shown, /^        branch: 2026$/m);
+  assert.match(shown, /^        branch: null$/m);
   assert.equal(beta.status, 'done');
+  assert.equal(beta.testability_note, null);
   assert.equal(beta.reviewed, true);
   assert.equal(beta.verified, false);
   assert.equal(beta.verification_blocked, true);
@@ -154,6 +159,30 @@ test('loads the committed two-repo registry and agrees with CLI list and show', 
   assert.equal(load.items.get('todo').body, 'TODO body.');
   assert.equal(f.git('status', '--porcelain'), '');
   assert.equal(f.git('rev-parse', 'HEAD'), commit);
+});
+
+test('rejects missing implementation ref names and null commit IDs', async (t) => {
+  const f = fixture(t);
+  seed(f);
+  const hash = refs[0].commit;
+  const invalid = [['', hash], [' ~', hash], [' main', 'null']];
+  const expected = invalid.map(([branch, commit], i) => {
+    const id = `missing-ref-${i + 1}`;
+    const path = `repos/beta/issues/done/${id}.yaml`;
+    f.write(path, issue(id, 'Issue with invalid ref', 'done') + `events:
+  - id: evt-1
+    type: done
+    implementation_refs:
+      - repo: beta
+        branch:${branch}
+        commit: ${commit}
+`);
+    return { path, reason: 'Invalid implementation references' };
+  });
+  f.commit();
+  const load = await loadSnapshot(f.dir);
+  assert.deepEqual(load.warnings, expected);
+  assert.equal(load.items.size, 8);
 });
 
 test('excludes worktree changes, symlinks, gitlinks and unsupported paths', async (t) => {
@@ -258,6 +287,42 @@ messages:
   assert.equal(load.items.size, 9);
   assert.equal(load.items.get('old-note-id').body, 'Historical note.');
   assert.equal(load.items.has(wrongId), false);
+  for (const { path } of expected) assert.ok(![...load.items.values()].some((item) => item.path === path));
+});
+
+test('rejects contradictory history links but allows optional legacy links', async (t) => {
+  const f = fixture(t);
+  seed(f);
+  const history = `current: { event: evt-2, message: msg-2 }
+events:
+  - { id: evt-1, type: opened, message: msg-1 }
+  - { id: evt-2, type: done, message: msg-2 }
+messages:
+  - { id: msg-1, event: evt-1, body: Opened. }
+  - { id: msg-2, event: evt-2, body: Done. }
+`;
+  const legacy = history.replace('current: { event: evt-2, message: msg-2 }', 'current: { event: evt-2 }')
+    .replace('type: done, message: msg-2', 'type: done')
+    .replace('id: msg-1, event: evt-1,', 'id: msg-1,');
+  f.write('repos/beta/issues/done/legacy-history.yaml', issue('legacy-history', 'Legacy history', 'done') + legacy);
+  const withoutCurrent = history.replace(/^current:.*\n/m, '');
+  const broken = [
+    history.replace('current: { event: evt-2, message: msg-2 }', 'current: { event: evt-2, message: msg-1 }'),
+    withoutCurrent.replace('type: done, message: msg-2', 'type: done, message: msg-1'),
+    withoutCurrent.replace('id: msg-2, event: evt-2', 'id: msg-2, event: evt-1'),
+    withoutCurrent.replaceAll(/, message: msg-\d/g, '').replace('id: msg-2, event: evt-2', 'id: msg-2, event: evt-1'),
+  ];
+  const expected = broken.map((contents, i) => {
+    const id = `SNAP-ISS-20261219-130003-00${i + 1}`;
+    const path = `repos/beta/issues/done/${id}.yaml`;
+    f.write(path, issue(id, 'Inconsistent issue', 'done') + contents);
+    return { path, reason: 'Contradictory history links' };
+  });
+  f.commit();
+  const load = await loadSnapshot(f.dir);
+  assert.deepEqual(load.warnings, expected);
+  assert.equal(load.items.size, 9);
+  assert.deepEqual(load.items.get('legacy-history').current, { event: 'evt-2' });
   for (const { path } of expected) assert.ok(![...load.items.values()].some((item) => item.path === path));
 });
 

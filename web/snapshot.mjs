@@ -99,11 +99,14 @@ const isObject = (value) => value !== null && typeof value === 'object' && !Arra
 const mapField = (map, key) => isMap(map) ? map.get(key, true) : undefined;
 const sequenceItems = (node) => isSeq(node) ? node.items : [];
 
-function preserveText(node) {
-  // The coordination writer can emit unquoted text such as branch: 0007.
-  // Keep the original spelling, not String(7), and leave YAML null intact.
-  if (isScalar(node) && node.type === 'PLAIN' &&
-      (typeof node.value === 'number' || typeof node.value === 'boolean')) node.value = node.source;
+function preserveText(node, { allowNullLabel = false } = {}) {
+  if (!isScalar(node) || node.type !== 'PLAIN') return;
+  // The writer can emit unquoted names such as 0007, true, or null. Treat
+  // null as a label only for ref names; blank and ~ remain null.
+  if (typeof node.value === 'number' || typeof node.value === 'boolean' ||
+      (allowNullLabel && node.value === null && /^(?:null|Null|NULL)$/.test(node.source))) {
+    node.value = node.source;
+  }
 }
 
 function preserveTextFields(map, ...keys) {
@@ -122,7 +125,10 @@ function preserveCoordText(root) {
     preserveTextFields(event, 'id', 'type', 'at', 'message', 'owner');
     preserveTextFields(mapField(event, 'actor'), 'id', 'role');
     for (const ref of sequenceItems(mapField(event, 'implementation_refs'))) {
-      preserveTextFields(ref, 'repo', 'branch', 'commit');
+      for (const key of ['repo', 'branch']) {
+        preserveText(mapField(ref, key), { allowNullLabel: true });
+      }
+      preserveTextFields(ref, 'commit');
     }
   }
   for (const message of sequenceItems(mapField(root, 'messages'))) preserveTextFields(message, 'id', 'event');
@@ -236,6 +242,21 @@ function validateHistory(item) {
     'Unresolved current history link');
   requireRecord((item.events ?? []).every(({ message }) => resolves(message, 'messages')), 'Unresolved event message link');
   requireRecord((item.messages ?? []).every(({ event }) => resolves(event, 'events')), 'Unresolved message event link');
+
+  // Legacy records may omit pointers. When a pair is specified, all ways
+  // of naming it (including current) must agree on one event and one message.
+  const messagesByEvent = new Map();
+  const eventsByMessage = new Map();
+  const link = (event, message) => {
+    if (event == null || message == null) return;
+    requireRecord((messagesByEvent.get(event) ?? message) === message &&
+      (eventsByMessage.get(message) ?? event) === event, 'Contradictory history links');
+    messagesByEvent.set(event, message);
+    eventsByMessage.set(message, event);
+  };
+  link(item.current?.event, item.current?.message);
+  for (const { id, message } of item.events ?? []) link(id, message);
+  for (const { id, event } of item.messages ?? []) link(event, id);
 }
 
 function makeItem(data, id, path, { stem, repoId, types, states }) {
