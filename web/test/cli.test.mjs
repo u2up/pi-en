@@ -89,6 +89,8 @@ test('serve starts a loopback server and announces the URL and code', async (t) 
   assert.match(server.url, /^http:\/\/127\.0\.0\.1:\d+\/$/);
   assert.match(stdout.text(), /listening at http:\/\/127\.0\.0\.1:\d+\//);
   assert.match(stdout.text(), /pairing code \(valid for 5 minutes\): [A-Za-z0-9_-]{16,}/);
+  assert.match(stdout.text(), /pairing URL: http:\/\/127\.0\.0\.1:\d+\/pair/);
+  assert.match(stdout.text(), /open the pairing URL/);
 
   const host = new URL(server.url).host;
   const code = server.pairing.code;

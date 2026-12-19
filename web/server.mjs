@@ -154,7 +154,15 @@ export async function startWebServer({
     }
 
     if (req.method !== 'GET' && req.method !== 'HEAD') return reject(res, 405, 'GET, HEAD');
-    if (!pairing.authorize(req.headers.cookie)) return reject(res, 401);
+    if (!pairing.authorize(req.headers.cookie)) {
+      // The root URL is the documented entry point, so an unpaired visitor
+      // is sent to the data-free form instead of a bare 401. Other protected
+      // paths keep returning 401 so no read data can leak before pairing.
+      if (url.pathname === '/') {
+        return respond(res, 303, { headers: { Location: '/pair', 'Content-Length': '0' } });
+      }
+      return reject(res, 401);
+    }
 
     for (const [name, value] of Object.entries(securityHeaders())) res.setHeader(name, value);
     await handleRead(req, res, { session: true, url });

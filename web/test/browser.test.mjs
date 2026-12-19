@@ -249,7 +249,12 @@ test('unknown ids return a safe 404 and unsupported methods are rejected', async
 
 test('unpaired requests disclose nothing and GET /pair serves a data-free form', async (t) => {
   const { server, host } = await setup(t);
-  for (const path of ['/', '/repos/alpha', '/items/alpha-open', '/catalog/notes', '/style.css']) {
+  const root = await call(server.port, { path: '/' });
+  assert.equal(root.status, 303);
+  assert.equal(root.headers.location, '/pair');
+  assert.equal(root.body, '');
+  assert.doesNotMatch(root.body, /browser-domain/);
+  for (const path of ['/repos/alpha', '/items/alpha-open', '/catalog/notes', '/style.css']) {
     const res = await call(server.port, { path });
     assert.equal(res.status, 401, path);
     assert.equal(res.body, '', path);

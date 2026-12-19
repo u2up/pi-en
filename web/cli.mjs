@@ -120,7 +120,10 @@ export async function serve({
       notify: ({ url, code }) => {
         stdout.write(`pi-en-web: listening at ${url}\n`);
         stdout.write(`pi-en-web: pairing code (valid for 5 minutes): ${code}\n`);
-        stdout.write('pi-en-web: open the URL, enter the code, then press Ctrl-C here to stop.\n');
+        stdout.write(`pi-en-web: pairing URL: ${url}pair\n`);
+        stdout.write(
+          'pi-en-web: open the pairing URL, enter the code, then press Ctrl-C here to stop.\n',
+        );
       },
     });
   } catch (error) {

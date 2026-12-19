@@ -73,16 +73,46 @@ test('refuses to bind anywhere but IPv4 loopback', async () => {
   );
 });
 
-test('refuses protected reads before pairing without invoking the handler', async (t) => {
+test('redirects an unpaired root request to the pairing form without invoking the handler', async (t) => {
   const { server, reads } = await start(t);
   for (const method of ['GET', 'HEAD']) {
     const res = await call(server.port, { method, path: '/' });
-    assert.equal(res.status, 401, method);
+    assert.equal(res.status, 303, method);
+    assert.equal(res.headers.location, '/pair', method);
     assert.equal(res.body, '', method);
     assert.deepEqual(res.cookies, [], method);
     assert.equal(res.headers['cache-control'], 'no-store', method);
   }
+  // The redirect discloses no coordination payload and never runs the read
+  // handler, so the pairing boundary is unchanged.
   assert.deepEqual(reads, []);
+});
+
+test('refuses protected non-root reads before pairing without invoking the handler', async (t) => {
+  const { server, reads } = await start(t);
+  for (const path of ['/repos/alpha', '/items/alpha-open', '/catalog/notes']) {
+    for (const method of ['GET', 'HEAD']) {
+      const res = await call(server.port, { method, path });
+      assert.equal(res.status, 401, `${method} ${path}`);
+      assert.equal(res.body, '', `${method} ${path}`);
+      assert.deepEqual(res.cookies, [], `${method} ${path}`);
+      assert.equal(res.headers['cache-control'], 'no-store', `${method} ${path}`);
+    }
+  }
+  assert.deepEqual(reads, []);
+});
+
+test('following the unpaired root redirect reaches the data-free form', async (t) => {
+  const { server } = await start(t);
+  const root = await call(server.port, { path: '/' });
+  assert.equal(root.status, 303);
+  assert.equal(root.headers.location, '/pair');
+  assert.equal(root.body, '');
+  const form = await call(server.port, { path: root.headers.location });
+  assert.equal(form.status, 200);
+  assert.match(form.headers['content-type'], /text\/html/);
+  assert.match(form.body, /<form method="post" action="\/pair">/);
+  assert.doesNotMatch(form.body, /protected-payload/);
 });
 
 test('pairs with the terminal code and sets a host-only session cookie', async (t) => {
@@ -233,7 +263,10 @@ test('restart invalidates the previous session and code', async (t) => {
     log: () => {},
   });
   t.after(() => second.close());
-  const reused = await call(second.port, { path: '/', headers: { Cookie: `${cookie.name}=${cookie.value}` } });
+  const reused = await call(second.port, {
+    path: '/repos/alpha',
+    headers: { Cookie: `${cookie.name}=${cookie.value}` },
+  });
   assert.equal(reused.status, 401);
   const stale = await postPair(second, `code=${encodeURIComponent(code)}`);
   assert.equal(stale.status, 403);

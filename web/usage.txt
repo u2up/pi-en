@@ -11,5 +11,7 @@ Options:
   -h, --help       Show this help without starting a listener.
 
 The command binds only 127.0.0.1 and runs in the foreground. It prints the
-actual URL and a one-time pairing code in this terminal; the code expires
-after five minutes. Run it from the outer terminal, not inside Pi's sandbox.
+actual URL, the pairing URL (/pair), and a one-time pairing code in this
+terminal; the code expires after five minutes. Opening the printed root URL
+also redirects to the pairing form. Run it from the outer terminal, not
+inside Pi's sandbox.
