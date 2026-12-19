@@ -141,7 +141,7 @@ function preserveCoordText(root) {
   // Allow the literal null only in label positions where writers can emit
   // it as text. Optional metadata, including roles and owners, stays null.
   const labels = { allowNullLabel: true };
-  preserveTextFields(root, ['id', 'type', 'title', 'owner', 'category', 'status', 'testability_note']);
+  preserveTextFields(root, ['id', 'type', 'title', 'owner', 'category', 'status', 'priority', 'testability_note']);
   preserveTextFields(root, ['project', 'repo_id', 'requirement_key'], labels);
   const itemKey = mapField(root, 'item_key');
   // Generated item keys are uppercase; a legacy `item_key: null` is unset.
@@ -261,10 +261,11 @@ function itemLocation(path, repos) {
 function canonicalType(type) {
   if (!isString(type)) return;
   const key = type.toLowerCase();
-  const requirement = /^(functional|quality|constraint)(?:s|[-_](?:req|requirement)s?)?$/.exec(key)?.[1];
+  const requirement = /^(functional|quality|constraint)(?:[-_](?:req|requirement)s?)?$/.exec(key)?.[1];
   if (requirement) return `${requirement}-requirement`;
   const aliases = { issues: 'issue', todos: 'todo', notes: 'note', decisions: 'decision', dec: 'decision',
-    qualities: 'quality-requirement', frq: 'functional-requirement', frqs: 'functional-requirement',
+    functionals: 'functional-requirement', qualities: 'quality-requirement', constraints: 'constraint-requirement',
+    frq: 'functional-requirement', frqs: 'functional-requirement',
     qrq: 'quality-requirement', qrqs: 'quality-requirement', crq: 'constraint-requirement', crqs: 'constraint-requirement' };
   return Object.hasOwn(aliases, key) ? aliases[key] : key;
 }
@@ -328,18 +329,32 @@ function validateHistory(item, requiresHistory) {
   link(item.current?.event, item.current?.message);
   for (const { id, message } of item.events ?? []) link(id, message);
   for (const { id, event } of item.messages ?? []) link(event, id);
+
+  if (requiresHistory) {
+    // Lifecycle writers append paired entries and advance current to the
+    // last event. The list order is authoritative, not the timestamp text.
+    requireRecord(item.events.every(({ message }) => message != null) &&
+      item.messages.every(({ event }) => event != null), 'Generated issue history entries must be linked in both directions');
+    const latest = item.events.at(-1);
+    requireRecord(latest && item.current.event === latest.id && item.current.message === latest.message,
+      'Current history must point to the last event and its message');
+    requireRecord(item.events.every(({ at, actor }) => nonempty(at) && actor != null),
+      'Generated issue event is missing its time or actor');
+  }
 }
 
 function makeItem(data, id, path, { stem, repoId, types, states }, testableSpelling) {
   const code = generatedIdPattern.exec(id)?.[1];
   const generated = code !== undefined;
-  requireRecord(!generated || id === stem, 'Item ID does not match its filename');
+  requireRecord(id === stem || (!generated && !generatedIdPattern.test(stem)), 'Item ID does not match its filename');
   const type = canonicalType(data.type);
   requireRecord(types.includes(type), 'Item type does not match its catalog');
+  requireRecord(!Object.hasOwn(data, 'issue_type'), 'Unsupported legacy issue_type metadata');
   requireRecord(!generated || code === itemTypeCodes[type], 'Item ID type code does not match its type');
   const testable = coordinationFlag(testableSpelling, 'Invalid testability declaration');
   requireRecord(!generated || testable !== null, 'Generated item is missing a testability declaration');
   requireRecord(testable !== false || nonempty(data.testability_note), 'Non-testable item must have a nonempty testability note');
+  requireRecord(!generated || data.status != null, 'Generated item is missing a status');
   requireRecord(data.status == null || nonempty(data.status), 'Invalid item status');
   requireRecord(['title', 'owner', 'category'].every((key) => data[key] == null || isString(data[key])), 'Invalid item text metadata');
   requireRecord(data.related == null || (Array.isArray(data.related) && data.related.every(isItemId)), 'Invalid related item IDs');
@@ -355,10 +370,9 @@ function makeItem(data, id, path, { stem, repoId, types, states }, testableSpell
   const item = { ...data, id, type, status, repoId, path };
   item.title = data.title || /^# (.+)$/m.exec(data.body ?? '')?.[1] || '(untitled)';
   if (states) {
-    const state = status.toLowerCase();
-    requireRecord(states.includes(state), 'Issue status does not match its directory');
+    requireRecord(states.includes(status), 'Issue status does not match its directory');
     for (const key of issueFlagKeys) item[key] = coordinationFlag(data[key], 'Invalid issue flag') ?? false;
-    requireRecord(state !== 'closed' || (item.reviewed && item.verified), 'Closed issue must be reviewed and verified');
+    requireRecord(status !== 'closed' || (item.reviewed && item.verified), 'Closed issue must be reviewed and verified');
   }
   return item;
 }
@@ -370,6 +384,15 @@ function makeItem(data, id, path, { stem, repoId, types, states }, testableSpell
  * with valid manifests; catalogs are direct children of the domain roots.
  * An absent/invalid PROJECT.md yields a null domain. Warnings contain paths
  * and fixed reasons, not YAML.
+ *
+ * Unlike the writer's line-based candidate guard, the reader checks parsed
+ * YAML structure, generated filenames and history links, and duplicate IDs.
+ * It accepts any nonempty Markdown body string, including legacy frontmatter
+ * records, rather than requiring the writer's `|-` layout. Legacy catalogs
+ * may omit status; schema-less legacy records may use a filename ID, and
+ * legacy history may omit links. Unresolved related-item IDs stay visible.
+ * YAML must be bounded and unambiguous: writer spelling is retained for
+ * textual labels, and flow/comment-like IDs need filename corroboration.
  */
 export async function loadSnapshot(coordDir) {
   if (!nonempty(coordDir)) throw new Error('A coordination checkout directory is required');
@@ -418,7 +441,8 @@ export async function loadSnapshot(coordDir) {
     const { data, testable } = parseRecord(bytes, {
       markdown: path.endsWith('.md'), issue: Boolean(location.states), stem: location.stem,
     });
-    const id = data.id ?? (data.schema == null ? location.stem : undefined);
+    const legacyFallback = data.schema == null && !generatedIdPattern.test(location.stem);
+    const id = data.id ?? (legacyFallback ? location.stem : undefined);
     requireRecord(isItemId(id), 'Missing or invalid item ID');
     if (seen.has(id)) {
       items.delete(id);

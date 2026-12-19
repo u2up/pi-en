@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -68,6 +68,8 @@ current: { event: evt-2, message: msg-2 }
 events:
   - id: evt-1
     type: opened
+    at: 2026-12-19T12:00:00Z
+    actor: { id: dev, role: developer }
     message: msg-1
   - id: evt-2
     type: done
@@ -109,6 +111,22 @@ function rows(items, issueRows) {
   }).sort();
 }
 
+function assertCliParity(dir, snapshot) {
+  for (const [kind, types] of [
+    ['issues', ['issue']], ['todos', ['todo']], ['decisions', ['decision']], ['notes', ['note']],
+    ['requirements', ['functional-requirement', 'quality-requirement', 'constraint-requirement']],
+  ]) {
+    const isIssue = kind === 'issues';
+    const items = [...snapshot.items.values()].filter(({ type }) => types.includes(type));
+    const listed = coord(dir, 'list', kind, ...(isIssue ? ['--all-repos'] : [])).trim().split('\n').sort();
+    assert.deepEqual(rows(items, isIssue), listed);
+    for (const item of items) {
+      assert.equal(coord(dir, 'show', '--path', item.id).trim(), item.path);
+      assert.equal(coord(dir, 'show', item.id), readFileSync(join(dir, item.path), 'utf8'));
+    }
+  }
+}
+
 test('loads the committed two-repo registry and agrees with CLI list and show', async (t) => {
   const f = fixture(t);
   seed(f);
@@ -121,19 +139,7 @@ test('loads the committed two-repo registry and agrees with CLI list and show', 
   assert.equal(load.repos.get('beta').status, 'retired');
   assert.deepEqual(load.warnings, []);
   assert.equal(load.items.size, 8);
-  for (const [kind, types] of [
-    ['issues', ['issue']], ['todos', ['todo']], ['decisions', ['decision']], ['notes', ['note']],
-    ['requirements', ['functional-requirement', 'quality-requirement', 'constraint-requirement']],
-  ]) {
-    const isIssue = kind === 'issues';
-    const items = [...load.items.values()].filter(({ type }) => types.includes(type));
-    const listed = coord(f.dir, 'list', kind, ...(isIssue ? ['--all-repos'] : [])).trim().split('\n').sort();
-    assert.deepEqual(rows(items, isIssue), listed);
-    for (const item of items) {
-      assert.equal(coord(f.dir, 'show', '--path', item.id).trim(), item.path);
-      assert.equal(coord(f.dir, 'show', item.id), readFileSync(join(f.dir, item.path), 'utf8'));
-    }
-  }
+  assertCliParity(f.dir, load);
   const alpha = load.items.get('alpha-issue');
   assert.equal(alpha.status, 'claimed');
   assert.equal(alpha.owner, 'dev');
@@ -723,6 +729,218 @@ messages:
   assert.equal(load.items.size, 9);
   assert.deepEqual(load.items.get('legacy-history').current, { event: 'evt-2' });
   for (const { path } of expected) assert.ok(![...load.items.values()].some((item) => item.path === path));
+});
+
+// Change one writer-emitted top-level field, including its indented lines.
+// A null replacement removes the field; an empty string leaves a blank value.
+function changeField(text, key, value) {
+  const field = new RegExp(`^${key}:[^\\n]*\\n(?:^(?:[ \\t][^\\n]*)?\\n)*`, 'm');
+  const line = value === null ? '' : `${key}:${value.startsWith('\n') || !value ? '' : ' '}${value}\n`;
+  return field.test(text) ? text.replace(field, () => line) : text + line;
+}
+
+function checkCandidate(dir, path, diagnostic) {
+  const result = spawnSync('bash', ['-eu', '-c', `
+. "$1/pi-en-coord-lib.sh"
+coord_validate_item_candidate "$2" "$2"
+`, 'snapshot-candidate', scripts, path], { cwd: dir, encoding: 'utf8' });
+  assert.ifError(result.error);
+  assert.equal(result.status, diagnostic ? 1 : 0, `${path}: ${result.stderr}`);
+  if (diagnostic) assert.match(result.stderr, diagnostic, path);
+}
+
+test('snapshot compatibility matrix against coordination writers and candidate guard', async (t) => {
+  const f = fixture(t);
+  f.write('PROJECT.md', '---\nproject: snapshot-domain\nitem_key: SNAP\n---\n');
+  mkdirSync(join(f.dir, 'requirements'));
+  for (const repo of ['alpha', 'beta']) coord(f.dir, 'repo', 'add', repo);
+  const read = (path) => readFileSync(join(f.dir, path), 'utf8');
+  const record = (path) => ({ path, id: path.split('/').at(-1).replace(/\.yaml$/, ''), text: read(path) });
+  const create = (type, options = [], title = `Writer ${type}`) => record(coord(f.dir, 'new',
+    '--type', type, '--agent-id', 'null', '--role', '0007', ...options, title).trim());
+  const kinds = [
+    ['issue', 'issue', ['--repo-id', 'alpha']],
+    ['frq', 'functional-requirement', ['--requirement-key', '0007']],
+    ['qrq', 'quality-requirement', ['--requirement-key', 'null']],
+    ['crq', 'constraint-requirement', ['--requirement-key', 'CRQ-MATRIX']],
+    ['todo', 'todo', ['--testable', 'no', '--testability-note', 'Covered by review.']],
+    ['decision', 'decision', []],
+    ['note', 'note', ['--status', '0007', '--priority', '0007']],
+  ];
+  const modern = Object.fromEntries(kinds.map(([key, type, options]) => [key, create(type, options)]));
+  const imports = ['0007', 'true', 'NuLl', '[draft]', '{phase: draft}', 'draft #12', 'draft', '#13', 'legacy:handoff']
+    .map((id) => create('todo', ['--id', id], `Import ${id}`));
+  const open = create('issue', ['--repo-id', 'beta'], 'Writer lifecycle issue');
+  const lifecycle = (command, ...args) => coord(f.dir, command, '--repo-id', 'beta', '--agent-id', 'dev',
+    '--role', 'developer', '--no-pull', '--no-push', ...args, open.id).trim().split('\n').at(-1);
+  const evidence = [...refs, ...['{draft}', '#topic'].map((branch) => ({ repo: 'beta', branch, commit: 'd'.repeat(40) }))];
+  f.commit();
+  lifecycle('claim');
+  lifecycle('done', ...evidence.flatMap(({ repo, branch, commit }) => ['--implementation-ref', `${repo}:${branch}@${commit}`]));
+  lifecycle('review');
+  lifecycle('verify', '--result', 'Fixture checks passed.');
+  modern.closed = record(lifecycle('close'));
+
+  const legacy = [
+    ['repos/alpha/issues/open/old-issue-slug.md', 'old-issue', 'issues', 'open', 'issue'],
+    ['requirements/old-frq-slug.md', 'old-frq', 'functional_reqs', null, 'functional-requirement'],
+    ['requirements/old-qrq-slug.md', 'old-qrq', 'qualities', 'active', 'quality-requirement'],
+    ['requirements/old-crq-slug.md', 'old-crq', 'crq', 'active', 'constraint-requirement'],
+    ['todos/old-todo-slug.md', 'old-todo-slug', 'todos', null, 'todo'],
+    ['decisions/old-decision-slug.md', 'old-decision', 'dec', null, 'decision'],
+    ['notes/old-note-slug.md', 'old-note', 'notes', null, 'note'],
+  ];
+  for (const [path, id, type, status] of legacy) {
+    f.write(path, `---\n${id === 'old-todo-slug' ? '' : `id: ${id}\n`}type: ${type}\n` +
+      `${status ? `status: ${status}\n` : ''}---\n# Legacy ${id}\n`);
+  }
+  const legacyClosedPath = 'repos/beta/issues/closed/old-closed-slug.yaml';
+  const staleCurrent = '\n  event: evt-0001\n  message: msg-0001';
+  f.write(legacyClosedPath, changeField(changeField(modern.closed.text, 'current', staleCurrent), 'id', 'old-closed'));
+  const goodCommit = f.commit();
+  const valid = await loadSnapshot(f.dir);
+
+  await t.test('writer output, import IDs, evidence labels and legacy records agree with list/show', () => {
+    assert.equal(valid.commit, goodCommit);
+    assert.deepEqual(valid.warnings, []);
+    assert.equal(valid.items.size, Object.keys(modern).length + imports.length + legacy.length + 1);
+    assert.deepEqual([...valid.repos.keys()], ['alpha', 'beta']);
+    assertCliParity(f.dir, valid);
+    for (const [key, type] of kinds) assert.equal(valid.items.get(modern[key].id).type, type);
+    for (const { id, path } of imports) {
+      assert.equal(valid.items.get(id).path, path);
+      assert.ok(read(path).includes(`\nid: ${id}\n`));
+    }
+    const opened = valid.items.get(modern.issue.id);
+    assert.deepEqual(opened.events[0].actor, { id: 'null', role: '0007' });
+    assert.equal(opened.owner, null);
+    assert.equal(valid.items.get(modern.frq.id).requirement_key, '0007');
+    assert.equal(valid.items.get(modern.qrq.id).requirement_key, 'null');
+    assert.equal(valid.items.get(modern.note.id).priority, '0007');
+    assert.equal(valid.items.get(modern.todo.id).testability_note, 'Covered by review.');
+    for (const [path, id, , status, type] of legacy) {
+      const item = valid.items.get(id);
+      assert.equal(item.path, path);
+      assert.equal(item.type, type);
+      assert.equal(item.status, status ?? 'unknown');
+      assert.equal(item.testable, undefined);
+      assert.equal(item.body, `# Legacy ${id}\n`);
+    }
+    assert.deepEqual(valid.items.get('old-closed').current, { event: 'evt-0001', message: 'msg-0001' });
+    const closed = valid.items.get(modern.closed.id);
+    assert.equal(closed.status, 'closed');
+    assert.equal(closed.reviewed && closed.verified, true);
+    assert.deepEqual(closed.events.map(({ type }) => type), ['opened', 'claimed', 'done', 'reviewed', 'verified', 'closed']);
+    assert.deepEqual(closed.current, { event: closed.events.at(-1).id, message: closed.events.at(-1).message });
+    assert.deepEqual(closed.events.find(({ type }) => type === 'done').implementation_refs, evidence);
+  });
+
+  // Each negative starts from the same valid writer file for its type.
+  // The diagnostic column is set only where the Bash guard defines the rule;
+  // false marks deliberate reader-only validation that the guard accepts.
+  const missingId = 'Missing or invalid item ID';
+  const wrongType = 'Item type does not match its catalog';
+  const missingHistory = 'Generated issue is missing required history';
+  const invalidFlags = 'Closed issue must be reviewed and verified';
+  const cases = [
+    ['id missing', 'todo', { id: null }, missingId, /missing id/],
+    ['id blank', 'todo', { id: '' }, missingId, /missing id/],
+    ['id blank without schema', 'todo', { id: '', schema: null }, missingId, /missing id/],
+    ['id is an uncorroborated sequence', 'todo', { id: '[not-an-import]' }, missingId, false],
+    ['id is an uncorroborated mapping', 'todo', { id: '{phase: draft}' }, missingId, false],
+    ['generated ID in wrong filename', 'todo', { id: 'SNAP-TODO-20261219-130009-999' }, 'Item ID does not match its filename', false],
+    ['legacy ID in generated filename', 'todo', { id: 'not-the-filename' }, 'Item ID does not match its filename', false],
+    ['type missing', 'todo', { type: null }, wrongType, /missing type/],
+    ['type blank', 'todo', { type: '' }, wrongType, /missing type/],
+    ['type is a collection', 'todo', { type: '[todo]' }, wrongType, false],
+    ['type is from a different catalog', 'todo', { type: 'note' }, wrongType, /type code/],
+    ['type uses removed generic requirement', 'frq', { type: 'requirement' }, wrongType, /removed generic requirement/],
+    ['type is not a supported alias', 'qrq', { type: 'qualitys' }, wrongType, /type code/],
+    ['type agrees with catalog but not ID code', 'frq', { type: 'quality-requirement' },
+      'Item ID type code does not match its type', /type code/],
+    ['removed issue_type metadata', 'issue', { issue_type: 'bug' }, 'Unsupported legacy issue_type metadata', /legacy issue_type/],
+    ...kinds.flatMap(([key]) => [
+      ['status missing', key, { status: null }, 'Generated item is missing a status', /missing status/],
+      ['status blank', key, { status: '' }, 'Generated item is missing a status', /missing status/],
+      ['status is a mapping', key, { status: '{state: open}' }, 'Invalid item status', key === 'issue' ? /does not match/ : false],
+    ]),
+    ['issue status mismatch', 'issue', { status: 'done' }, 'Issue status does not match its directory', /does not match/],
+    ['issue status wrong case', 'issue', { status: 'OPEN' }, 'Issue status does not match its directory', /does not match/],
+    ...['issue', 'todo'].flatMap((key) => [
+      ['testable missing', key, { testable: null }, 'Generated item is missing a testability declaration', /must declare testable/],
+      ['testable blank', key, { testable: '' }, 'Generated item is missing a testability declaration', /must declare testable/],
+      ['testable invalid', key, { testable: '01' }, 'Invalid testability declaration', /must declare testable/],
+      ...[null, '', "'   '", '[rationale]'].map((value) => [
+        `testable no rationale ${JSON.stringify(value)}`, key, { testable: 'no', testability_note: value },
+        'Non-testable item must have a nonempty testability note', value === '[rationale]' ? false : /no testability_note/,
+      ]),
+    ]),
+    ['closed without review flag', 'closed', { reviewed: null }, invalidFlags, /reviewed is not true/],
+    ['closed without verification flag', 'closed', { verified: '' }, invalidFlags, /verified is not true/],
+    ['closed without review', 'closed', { reviewed: 'false' }, invalidFlags, /reviewed is not true/],
+    ['closed without verification', 'closed', { verified: 'false' }, invalidFlags, /verified is not true/],
+    ['closed with invalid flag', 'closed', { verified: '01' }, 'Invalid issue flag', /verified is not true/],
+    ...['frq', 'qrq', 'crq', 'todo'].flatMap((key) => [
+      ['body missing', key, { body: null }, 'Requirement or TODO must have a nonempty body', /non-empty top-level body/],
+      ['body blank', key, { body: '|-' }, 'Requirement or TODO must have a nonempty body', /non-empty top-level body/],
+      ['body is a sequence', key, { body: '[not Markdown]' }, 'Invalid record body', /non-empty top-level body/],
+      ...['current', 'events', 'messages'].map((field) => [
+        `forbidden ${field}`, key, { [field]: 'null' }, 'Requirement or TODO must not contain workflow history', /must not contain/,
+      ]),
+    ]),
+    ...['current', 'events', 'messages'].map((key) => [
+      `missing history ${key}`, 'closed', { [key]: null }, missingHistory, new RegExp(`missing ${key}`),
+    ]),
+    ['stale but consistent current pair', 'closed', { current: staleCurrent }, 'Current history must point to the last event and its message', false],
+    ['unresolved current event', 'closed', { current: '{event: evt-9999, message: msg-0006}' }, 'Unresolved current history link', false],
+    ['mismatched current pair', 'closed', { current: '{event: evt-0006, message: msg-0001}' }, 'Contradictory history links', false],
+    ...[
+      ['duplicate event ID', '  - id: evt-0002', '  - id: evt-0001', 'Invalid or duplicate history ID'],
+      ['duplicate message ID', '  - id: msg-0002', '  - id: msg-0001', 'Invalid or duplicate history ID'],
+      ['dangling message pointer', '    message: msg-0001', '    message: msg-9999', 'Unresolved event message link'],
+      ['dangling event pointer', '    event: evt-0001', '    event: evt-9999', 'Unresolved message event link'],
+      ['missing forward link', '    message: msg-0001\n', '', 'Generated issue history entries must be linked in both directions'],
+      ['missing backward link', '    event: evt-0001\n', '', 'Generated issue history entries must be linked in both directions'],
+      ['missing event time', /^    at: .*\n/m, '', 'Generated issue event is missing its time or actor'],
+      ['missing event actor', /^    actor:\n      id: .*\n      role: .*\n/m, '', 'Generated issue event is missing its time or actor'],
+      ['invalid implementation hash', `commit: ${refs[0].commit}`, 'commit: main', 'Invalid implementation references'],
+    ].map(([label, before, after, reason]) => [label, 'closed', (text) => {
+      const mutated = text.replace(before, after);
+      assert.notEqual(mutated, text, label);
+      return mutated;
+    }, reason, false]),
+  ];
+
+  await t.test('malformed variants are omitted with fixed warnings', async () => {
+    const marker = 'Private invalid fixture text';
+    const expected = new Map();
+    for (const [i, [label, key, change, reason, diagnostic]] of cases.entries()) {
+      const baseline = modern[key];
+      const id = baseline.id.replace(/\d{3}$/, String(i + 100));
+      const path = baseline.path.replace(baseline.id, id);
+      const text = changeField(changeField(baseline.text, 'id', id), 'title', marker);
+      f.write(path, typeof change === 'function' ? change(text) : Object.entries(change)
+        .reduce((current, [field, value]) => changeField(current, field, value), text));
+      checkCandidate(f.dir, path, diagnostic);
+      expected.set(path, { reason, label: `${key}: ${label}` });
+    }
+    // Even when IDs came from the writer, two claimants are ambiguous.
+    const duplicate = imports.find(({ id }) => id === '[draft]');
+    const duplicatePath = 'todos/duplicate-slug.yaml';
+    f.write(duplicatePath, changeField(duplicate.text, 'id', "'[draft]'"));
+    for (const path of [duplicate.path, duplicatePath]) {
+      expected.set(path, { reason: 'Duplicate item ID', label: 'duplicate of a writer import' });
+    }
+    const commit = f.commit();
+    const loaded = await loadSnapshot(f.dir);
+    assert.equal(loaded.commit, commit);
+    const actual = new Map(loaded.warnings.map(({ path, reason }) => [path, reason]));
+    assert.deepEqual([...expected].map(([path, { label }]) => [label, actual.get(path)]),
+      [...expected.values()].map(({ label, reason }) => [label, reason]));
+    assert.equal(loaded.warnings.length, expected.size);
+    assert.deepEqual([...loaded.items.keys()].sort(), [...valid.items.keys()].filter((id) => id !== duplicate.id).sort());
+    assert.doesNotMatch(JSON.stringify(loaded.warnings), new RegExp(marker));
+  });
 });
 
 test('pins one HEAD across a concurrent advance and uses only read plumbing', async (t) => {
