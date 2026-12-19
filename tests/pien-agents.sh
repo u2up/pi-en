@@ -125,7 +125,13 @@ try {
   pien(['coord', 'close', '--repo-id', 'demo', id], { env: worker('pi', 'human-closer', 'reviewer') });
   const closed = readFileSync(join(coord, `repos/demo/issues/closed/${id}.yaml`), 'utf8');
   for (const text of ['status: closed', 'reviewed: true', 'verified: true', 'id: pi-worker', 'id: codex-reviewer', 'id: codex-tester', `commit: ${commit}`]) assert.ok(closed.includes(text), text);
-  pien(['coord', 'lint', '--repo-id', 'demo', '--project-root', project], { env: minimalEnv });
+  // Lint needs Node for its scan; keep the rest of the fixture Node-free.
+  const nodeBin = join(tmp, 'node-bin');
+  mkdirSync(nodeBin);
+  symlinkSync(process.execPath, join(nodeBin, 'node'));
+  pien(['coord', 'lint', '--repo-id', 'demo', '--project-root', project], {
+    env: { ...minimalEnv, PATH: `${nodeBin}:${minimalEnv.PATH}` },
+  });
 
   // Startup guidance is invocation-local and uses project-owned rules/skill.
   const configBefore = call('git', ['status', '--porcelain'], { cwd: coord }).stdout;
