@@ -196,6 +196,23 @@ test('repository page shows issues, separate state labels, and a status filter',
   assert.equal(missing.status, 404);
 });
 
+test('not closed filter lists all non-closed issues in the selected repo', async (t) => {
+  const { get, write, commit } = await setup(t);
+  write('repos/alpha/issues/open/alpha-claimed.yaml', issue('alpha-claimed', 'Alpha claimed issue', 'claimed'));
+  write('repos/alpha/issues/blocked/alpha-blocked.yaml', issue('alpha-blocked', 'Alpha blocked issue', 'blocked'));
+  write('repos/alpha/issues/closed/alpha-closed.yaml', issue('alpha-closed', 'Alpha closed issue', 'closed', 'reviewed: yes\nverified: yes\n'));
+  commit();
+
+  const all = await get('/repos/alpha');
+  assert.match(all.body, /href="\/items\/alpha-closed"/);
+  assert.match(all.body, /href="\/repos\/alpha\?status=not-closed">not closed \(4\)<\/a>/);
+
+  const filtered = await get('/repos/alpha?status=not-closed');
+  assert.equal(filtered.status, 200);
+  const ids = [...filtered.body.matchAll(/href="\/items\/([^"]+)"/g)].map(([, id]) => id);
+  assert.deepEqual(ids, ['alpha-blocked', 'alpha-claimed', 'alpha-done', 'alpha-open']);
+});
+
 test('item pages render every type with history, references, and related links', async (t) => {
   const { get, firstCommit } = await setup(t);
   for (const [id, marker] of [

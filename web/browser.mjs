@@ -2,7 +2,7 @@ import { loadSnapshot } from './snapshot.mjs';
 import { startWebServer } from './server.mjs';
 import {
   catalogKinds,
-  issueStatuses,
+  issueStatusFilters,
   renderCatalog,
   renderError,
   renderItem,
@@ -45,11 +45,11 @@ function route(res, url, snapshot) {
     if (id !== null) {
       if (section === 'repos') {
         if (!snapshot.repos.has(id)) return notFound(res, snapshot, 'Unknown repository.');
-        const status = url.searchParams.get('status');
-        if (status !== null && !issueStatuses.includes(status)) {
+        const statusFilter = url.searchParams.get('status');
+        if (statusFilter !== null && !issueStatusFilters.has(statusFilter)) {
           return send(res, 400, htmlType, renderError('Unsupported status filter.'));
         }
-        return send(res, 200, htmlType, renderRepo(snapshot, id, status));
+        return send(res, 200, htmlType, renderRepo(snapshot, id, statusFilter));
       }
       if (section === 'items') {
         const item = snapshot.items.get(id);

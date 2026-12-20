@@ -1318,6 +1318,9 @@ commit without restarting the server. HTTP requests never write to Git, sync,
 or change the bind address. Press Ctrl-C to stop; restarting invalidates the
 old session and pairing code.
 
+On a repository's issue page, choose **not closed** to show open, claimed,
+blocked, and done issues together, without closed issues.
+
 Source checkouts install the locked Web dependencies once. The server never
 installs or fetches packages at startup:
 

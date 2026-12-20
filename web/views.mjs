@@ -9,8 +9,13 @@ export const catalogKinds = new Map([
   ['todos', ['todo']],
 ]);
 
-// Issue statuses follow the reader's issue directories.
-export const issueStatuses = ['open', 'claimed', 'blocked', 'done', 'closed'];
+// Issue statuses follow the reader's issue directories. Filters may group
+// multiple statuses without adding a column to the overview.
+const issueStatuses = ['open', 'claimed', 'blocked', 'done', 'closed'];
+export const issueStatusFilters = new Map([
+  ['not-closed', { label: 'not closed', matches: (item) => item.status !== 'closed' }],
+  ...issueStatuses.map((status) => [status, { label: status, matches: (item) => item.status === status }]),
+]);
 
 const htmlEscapes = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 
@@ -156,13 +161,15 @@ ${warnings}`;
 /** Repository issue queue with a status filter and separate state labels. */
 export function renderRepo(snapshot, repoId, statusFilter) {
   const repo = snapshot.repos.get(repoId);
-  const counts = issueCounts(snapshot.items, repoId);
-  const filterLinks = [`<a href="/repos/${encodeURIComponent(repoId)}">all</a>`]
-    .concat(issueStatuses.map((status) =>
-      `<a href="/repos/${encodeURIComponent(repoId)}?status=${status}">${status} (${counts[status]})</a>`))
-    .join(' | ');
-  const issues = issueRows(snapshot, repoId)
-    .filter((item) => statusFilter === null || item.status === statusFilter);
+  const repoUrl = `/repos/${encodeURIComponent(repoId)}`;
+  const allIssues = issueRows(snapshot, repoId);
+  const filterLinks = [
+    `<a href="${repoUrl}">all</a>`,
+    ...Array.from(issueStatusFilters, ([filter, { label, matches }]) =>
+      `<a href="${repoUrl}?status=${filter}">${label} (${allIssues.filter(matches).length})</a>`),
+  ].join(' | ');
+  const selected = issueStatusFilters.get(statusFilter);
+  const issues = selected ? allIssues.filter(selected.matches) : allIssues;
   const rows = issues.map((item) => `<tr>
 <td>${itemLink(item)}</td>
 <td>${escapeHtml(item.title)}</td>
