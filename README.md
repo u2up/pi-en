@@ -1336,8 +1336,10 @@ outer-terminal launcher commands.
 
 `nix run .#pien -- web` uses the flake-pinned Web runtime instead of a source
 `npm ci`. The Web sources, Node runtime, and locked `node_modules` are packaged
-by `pi-en.lib.mkPiEnWeb` and attached only to the `pien` dispatcher that opts
-in. Web stays out of `mkRuntime`, the Bubblewrap tools, and `pi-core`.
+by `pi-en.lib.mkPiEnWeb` and attached only to the `pien` dispatcher and the
+`pi-en.lib.mkPiShell` devshell package list. Inside that devshell the
+flake-pinned `pi-en-web` wins `PATH` resolution over a host or non-Nix prefix
+install; Web stays out of `mkRuntime`, the Bubblewrap tools, and `pi-core`.
 
 A non-Nix install built with `scripts/pi-en-build-release` ships the same
 bundle under `$PREFIX/share/pi-en/web`, so the installed `pien web` command

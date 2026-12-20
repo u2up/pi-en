@@ -303,6 +303,7 @@
           piEn = mkPiEn pkgs;
           piEnShell = mkPiEnShell pkgs;
           piEnBehavior = mkPiEnBehavior pkgs;
+          piEnWeb = mkPiEnWeb pkgs;
           pien = mkPien pkgs { inherit includeCoordinationHelpers; };
           piEnNixUpdate = mkPiEnNixUpdate pkgs;
           agentCoordCommands = builtins.attrValues (mkAgentCoordCommands pkgs);
@@ -320,11 +321,17 @@
           ] ++ coordinationPackages);
         in
         pkgs.mkShell {
+          # Place the flake-pinned runtime commands earlier on PATH than any
+          # host or non-Nix install. The pien wrapper appends its own
+          # runtime path inside PI_EN_NIX_SHELL, so a command it packages but
+          # the devshell omits (previously pi-en-web) would fall through to a
+          # stale prefix install.
           packages = (mkRuntime pkgs) ++ (mkDevShellTools pkgs) ++ [
             piBwrap
             piEn
             piEnShell
             piEnBehavior
+            piEnWeb
             pien
             piEnNixUpdate
           ] ++ coordinationPackages ++ extraPackages;

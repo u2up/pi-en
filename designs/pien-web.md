@@ -54,6 +54,11 @@ unattended start cannot mutate the checkout or reach the network.
   `PI_EN_WEB_ROOT`, `PI_EN_COORD_LIB`, and the pinned Node `PATH`.
 - `mkPien` takes `includeWeb` (default `true`) and appends the `pi-en-web`
   wrapper to its runtime `PATH` only when enabled.
+- `mkPiShell` includes the `pi-en-web` wrapper in its devshell `packages`, so
+  inside `PI_EN_NIX_SHELL` the flake-pinned wrapper resolves before a host or
+  non-Nix prefix install. The `pien` wrapper appends its own runtime path in
+  that mode, so a packaged command the devshell omits falls through to the
+  stale prefix install.
 - `pi-core` and the `piCorePien` dispatcher pass `includeWeb = false`, so Web,
   Node, and `node_modules` are not members of `pi-core`, `mkRuntime`, or the
   Bubblewrap tools. `checks.pi-core-smoke` fails if `pi-en-web` leaks in.

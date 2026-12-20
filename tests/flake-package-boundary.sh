@@ -31,6 +31,13 @@ assert.match(flake, /pkgs\.importNpmLock\.buildNodeModules/);
 assert.match(flake, /webCommands = if includeWeb then \[ \(mkPiEnWeb pkgs\) \] else \[ \];/);
 assert.match(flake, /piCorePien = mkPien pkgs \{ includeCoordinationHelpers = false; includeWeb = false; \};/);
 assert.match(flake, /pi-en-web = piEnWeb;/);
+assert.match(flake, /piEnWeb = mkPiEnWeb pkgs;/);
+// The devshell must expose the flake-pinned pi-en-web so it wins PATH
+// resolution over a host or non-Nix install inside PI_EN_NIX_SHELL.
+assert.match(
+  flake,
+  /packages = \(mkRuntime pkgs\) \+\+ \(mkDevShellTools pkgs\) \+\+ \[\n\s*piBwrap\n\s*piEn\n\s*piEnShell\n\s*piEnBehavior\n\s*piEnWeb\n\s*pien\n\s*piEnNixUpdate\n\s*\]/,
+);
 assert.match(flake, /pien web leaked into pi-core/);
 assert.match(flake, /pi-en-web-smoke/);
 assert.match(flake, /piSandboxCommandPath = pkgs\.lib\.makeBinPath/);
