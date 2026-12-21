@@ -542,7 +542,7 @@ _pien() {
             coverage) command_path="coord requirements coverage" ;;
           esac
           ;;
-        bootstrap|init|clone|status|list|show|new|claim|done|review|verify|close|pull|push|lint|repo)
+        bootstrap|init|clone|status|list|show|new|claim|done|review|verify|integrate|close|pull|push|lint|repo)
           command_path="coord ${words[2]}"
           ;;
       esac
@@ -651,7 +651,7 @@ _pien() {
       case "${words[2]:-}" in
         rules) [ "$cword" -eq 3 ] && COMPREPLY=( $(_pien_comp_words "upgrade") ) ;;
         requirements) [ "$cword" -eq 3 ] && COMPREPLY=( $(_pien_comp_words "generate coverage") ) ;;
-        *) [ "$cword" -eq 2 ] && COMPREPLY=( $(_pien_comp_words "bootstrap init clone status list show new claim done review verify close pull push lint repo rules requirements") ) ;;
+        *) [ "$cword" -eq 2 ] && COMPREPLY=( $(_pien_comp_words "bootstrap init clone status list show new claim done review verify integrate close pull push lint repo rules requirements") ) ;;
       esac
       ;;
     behavior)
@@ -674,7 +674,7 @@ _pien() {
         "") [ "$cword" -eq 2 ] && COMPREPLY=( $(_pien_comp_words "run raw shell sandbox web coord roles recipe install update uninstall diagnostics version completion") ) ;;
         coord)
           case "${words[3]:-}" in
-            "") [ "$cword" -eq 3 ] && COMPREPLY=( $(_pien_comp_words "bootstrap init clone status list show new claim done review verify close pull push lint repo rules requirements") ) ;;
+            "") [ "$cword" -eq 3 ] && COMPREPLY=( $(_pien_comp_words "bootstrap init clone status list show new claim done review verify integrate close pull push lint repo rules requirements") ) ;;
             rules) [ "$cword" -eq 4 ] && COMPREPLY=( $(_pien_comp_words "upgrade") ) ;;
             requirements) [ "$cword" -eq 4 ] && COMPREPLY=( $(_pien_comp_words "generate coverage") ) ;;
           esac

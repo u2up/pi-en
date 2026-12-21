@@ -220,10 +220,12 @@ verification.
   than weakening unrelated previously passing tests.
 - Integration prepare: for lane-mode items, run `pien coord integrate ITEM`
   with the base, prepared commit, and prepared tree. It records
-  `integration_required: true`, `integration_base`, `integration_base_commit`,
-  `integration_prepared_commit`, and `integration_prepared_tree`, carries
+  `integration_base`, `integration_base_commit`, `integration_prepared_commit`,
+  `integration_prepared_tree`, and `integration_carried`, carries
   `reviewed`/`verified` when the prepared tree matches `implementation_tree`,
-  and otherwise resets them for the integration gate.
+  and otherwise resets them for the integration gate. (`done` records
+  `integration_required: true` and `implementation_tree` when the developer's
+  reference is not on the integration base.)
 - Integration gate: re-run review and verification on the prepared candidate
   when the tree changed, using the same `reviewed`/`verified` flags.
 - Integration land: after the integration gate passes, run `pien coord

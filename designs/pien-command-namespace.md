@@ -129,6 +129,7 @@ The Pi launch and runtime rows below apply when Pi is selected.
 | `pien coord done [options] ITEM` | `pi-en-coord-done [options] ITEM` |
 | `pien coord review [options] ITEM` | `pi-en-coord-review [options] ITEM` |
 | `pien coord verify [options] ITEM` | `pi-en-coord-verify [options] ITEM` |
+| `pien coord integrate [options] ITEM` | `pi-en-coord-integrate [options] ITEM` |
 | `pien coord close [options] ITEM` | `pi-en-coord-close [options] ITEM` |
 | `pien coord pull [options] [git args...]` | `pi-en-coord-pull [options] [git args...]` |
 | `pien coord push [options] [git args...]` | `pi-en-coord-push [options] [git args...]` |

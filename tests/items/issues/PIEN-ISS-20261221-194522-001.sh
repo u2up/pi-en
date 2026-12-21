@@ -191,4 +191,22 @@ fi
 sed -i 's/^integration_landed: false$/integration_landed: true/' "$coord_dir/$changed_closed"
 pi-en-coord-lint --coord-dir "$coord_dir" --project-root . >/dev/null
 
+# ---------------------------------------------------------------------------
+# Regression: an explicit `integration_required: false` on a closed
+# direct-mode item must not be read as truthy. The value is normalized through
+# the case map, so seed a done item with `reviewed: false` to populate the map
+# exactly as production repositories do.
+# ---------------------------------------------------------------------------
+seed_path="$(new_item "Unreviewed seed")"
+seed_id="$(basename "$seed_path" .yaml)"
+make_item_test "$seed_id"
+claim_item "$seed_id"
+pi-en-coord-done --coord-dir "$coord_dir" --agent-id agent-a \
+  --role developer --result "Seed done, still unreviewed." "$seed_id" >/dev/null
+
+sed -i 's/^status: closed$/status: closed\nintegration_required: false/' \
+  "$coord_dir/$direct_closed"
+test_grep '^integration_required: false$' "$coord_dir/$direct_closed"
+pi-en-coord-lint --coord-dir "$coord_dir" --project-root . >/dev/null
+
 printf 'PIEN-ISS-20261221-194522-001 passed\n'

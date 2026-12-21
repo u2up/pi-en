@@ -436,7 +436,7 @@ function normalizeScalars(records) {
     blank: value => value === '' || trimmedQuoted.get(value) === '',
   };
 }
-const caseFields = ['type', 'testable', 'reviewed', 'verified'];
+const caseFields = ['type', 'testable', 'reviewed', 'verified', 'integration_required', 'integration_landed'];
 function readItem(record, scalar, awkSpace, sedSpace, lower, typeFacts) {
   const { file, lines, fields, readError } = record;
   const awkLines = awkSpace.size ? lines.map(line => awkSpace.get(line) ?? line) : lines;
@@ -549,7 +549,7 @@ function validateIssue(item, repoIds) {
   if (status === 'closed') {
     if (item.reviewed !== 'yes') fail(`${file} is closed but reviewed is not true`);
     if (item.verified !== 'yes') fail(`${file} is closed but verified is not true`);
-    if (item.integrationRequired && item.integrationLanded !== 'yes') {
+    if (item.integrationRequired === 'yes' && item.integrationLanded !== 'yes') {
       fail(`${file} is closed but integration has not landed`);
     }
   }

@@ -404,6 +404,9 @@ pi-en-coord-claim     claim an item
 pi-en-coord-done      mark developer work done and move it to done/
 pi-en-coord-review    mark review pass/fail and reopen on failure
 pi-en-coord-verify    mark verification pass/fail and reopen on failure
+pi-en-coord-integrate
+                      record the prepared candidate and the land for a
+                      lane-mode item
 pi-en-coord-close     final-close a reviewed and verified done item
 pi-en-coord-upgrade-rules
                       preview/apply rule template updates
