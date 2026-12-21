@@ -1264,6 +1264,7 @@ humans and agents see consistent operational advice.
 | `pien coord done [options] ITEM` | `pi-en-coord-done [options] ITEM` |
 | `pien coord review [options] ITEM` | `pi-en-coord-review [options] ITEM` |
 | `pien coord verify [options] ITEM` | `pi-en-coord-verify [options] ITEM` |
+| `pien coord integrate [options] ITEM` | `pi-en-coord-integrate [options] ITEM` |
 | `pien coord close [options] ITEM` | `pi-en-coord-close [options] ITEM` |
 | `pien coord pull [options] [git args...]` | `pi-en-coord-pull [options] [git args...]` |
 | `pien coord push [options] [git args...]` | `pi-en-coord-push [options] [git args...]` |
@@ -2260,6 +2261,18 @@ should not require reference rewrites. `pi-en-coord-done --implementation-ref
 Pi-en:main@<full-hash>` accepts the compact CLI form and writes the structured
 YAML form. `pi-en-coord-close` finalizes only items that are done, reviewed, and
 verified unless forced.
+
+`pi-en-coord-done` records no integration data in direct mode: when the done
+reference is already reachable from the integration base, the existing
+`done -> reviewed -> verified -> closed` flow applies unchanged. When the done
+reference is on an `issue/<id>` branch, the item needs the optional integration
+phase. `pien coord integrate ITEM --base BRANCH --base-commit HASH
+--prepared-commit HASH --prepared-tree HASH` prepares the candidate on the base,
+carrying review and verification when the prepared tree matches the verified
+tree and resetting them for the integration gate otherwise. After the gate
+passes, `pien coord integrate --land ITEM` records the land, and close is
+blocked until the land is recorded. Direct-mode items carry no integration
+fields and keep the existing close behavior.
 
 If a missing prerequisite prevents verification, record it and the evidence:
 

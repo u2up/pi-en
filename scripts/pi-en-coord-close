@@ -141,6 +141,10 @@ if [ "$force" != "1" ]; then
   if ! coord_item_flag_true "$item_path" verified; then
     coord_die "item must be verified before final close: $item_id"
   fi
+  if coord_item_flag_true "$item_path" integration_required \
+    && ! coord_item_flag_true "$item_path" integration_landed; then
+    coord_die "item must pass the integration gate and land before final close: $item_id"
+  fi
 fi
 
 for ref in "${implementation_refs[@]}"; do

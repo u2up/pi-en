@@ -450,6 +450,8 @@ function readItem(record, scalar, awkSpace, sedSpace, lower, typeFacts) {
     file, type, requirement, issue, readError, ...facts,
     id: get('id'), status: get('status'),
     reviewed: bool(lower.get(get('reviewed'))), verified: bool(lower.get(get('verified'))),
+    integrationRequired: bool(lower.get(get('integration_required'))),
+    integrationLanded: bool(lower.get(get('integration_landed'))),
     testable: bool(lower.get(get('testable'))), note: get('testability_note'),
     key: get('requirement_key'), requirementClass: get('requirement_class'),
     kind: get('requirement_kind'), domain: get('domain'),
@@ -547,6 +549,9 @@ function validateIssue(item, repoIds) {
   if (status === 'closed') {
     if (item.reviewed !== 'yes') fail(`${file} is closed but reviewed is not true`);
     if (item.verified !== 'yes') fail(`${file} is closed but verified is not true`);
+    if (item.integrationRequired && item.integrationLanded !== 'yes') {
+      fail(`${file} is closed but integration has not landed`);
+    }
   }
 }
 function validateItem(item, scalar, { generatedIds, behaviorIds, importMarkers, repoIds }) {

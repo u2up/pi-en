@@ -26,6 +26,9 @@ Options:
                                .pi-en-coordination.yaml, or git remote inference
   --implementation-ref REF    Implementation ref in repo:branch@full-commit form;
                                may be repeated
+  --integration-base BRANCH   Integration base branch used to detect the
+                               integration phase; default: PI_EN_COORD_INTEGRATION_BASE
+                               or main
   --no-pull                   Do not pull/rebase before marking done
   --no-push                   Commit but do not push after marking done
   --force                     Allow marking an item owned by another agent done
@@ -45,6 +48,7 @@ push_after=1
 force=0
 item_query=""
 repo_id_opt=""
+integration_base_opt=""
 implementation_refs=()
 
 while [ "$#" -gt 0 ]; do
@@ -77,6 +81,11 @@ while [ "$#" -gt 0 ]; do
     --implementation-ref)
       [ "$#" -ge 2 ] || coord_die "--implementation-ref requires a value"
       implementation_refs+=("$2")
+      shift 2
+      ;;
+    --integration-base)
+      [ "$#" -ge 2 ] || coord_die "--integration-base requires a value"
+      integration_base_opt="$2"
       shift 2
       ;;
     --no-pull)
@@ -162,6 +171,19 @@ if [ ${#implementation_refs[@]} -eq 0 ] \
   fi
 fi
 
+# Detect the optional integration phase from the developer's checkout. Direct
+# mode leaves the item untouched so existing close behavior is unchanged.
+integration_base="${integration_base_opt:-${PI_EN_COORD_INTEGRATION_BASE:-main}}"
+integration_required=0
+implementation_tree=""
+project_branch="$(git -C "$project_dir" rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
+project_commit="$(git -C "$project_dir" rev-parse HEAD 2>/dev/null || true)"
+[ "$project_branch" != "HEAD" ] || project_branch=""
+if coord_issue_requires_integration "$project_dir" "$integration_base" "$project_branch" "$project_commit"; then
+  integration_required=1
+  implementation_tree="$(coord_ref_tree "$project_dir" "$project_commit")"
+fi
+
 now="$(coord_timestamp_iso)"
 actor="$(coord_effective_actor "$agent_id" "$role")"
 event_id="$(coord_next_event_id "$item_path")"
@@ -170,16 +192,33 @@ message_id="$(coord_message_id_for_event "$event_id")"
 candidate="$(mktemp "${TMPDIR:-/tmp}/pi-en-coord-candidate.XXXXXX")"
 trap 'rm -f "$candidate"' EXIT
 cp "$item_path" "$candidate"
+done_values=(
+  "status=done"
+  "owner=$agent_id"
+  "updated=$now"
+  "done=$now"
+  "closed=null"
+  "reviewed=false"
+  "verified=false"
+  "verification_blocked=false"
+)
+if [ "$integration_required" = "1" ]; then
+  done_values+=(
+    "integration_required=true"
+    "integration_base=$integration_base"
+    "integration_base_commit=null"
+    "integration_prepared_commit=null"
+    "integration_prepared_tree=null"
+    "integration_landed=false"
+    "integration_landed_commit=null"
+  )
+  if [ -n "$implementation_tree" ]; then
+    done_values+=("implementation_tree=$implementation_tree")
+  fi
+fi
 coord_set_item_values \
   "$candidate" \
-  "status=done" \
-  "owner=$agent_id" \
-  "updated=$now" \
-  "done=$now" \
-  "closed=null" \
-  "reviewed=false" \
-  "verified=false" \
-  "verification_blocked=false"
+  "${done_values[@]}"
 coord_set_current_pointers "$candidate" "$event_id" "$message_id"
 coord_append_item_event_message \
   "$candidate" \

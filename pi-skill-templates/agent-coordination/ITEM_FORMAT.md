@@ -202,6 +202,18 @@ issue without changing its owner, `done` timestamp, or implementation refs.
 Only an explicit verification resume restores tester eligibility for the
 same handoff. A new `done` handoff resets the flag.
 
+When the done reference is not reachable from the integration base (the
+developer worked on an `issue/<id>` branch), the item also uses the optional
+integration phase. `done` records `integration_required: true`,
+`integration_base: <branch>`, and `implementation_tree: <tree-hash>`. The
+integration helper records `integration_base_commit`,
+`integration_prepared_commit`, `integration_prepared_tree`, and
+`integration_carried`, then `integration_landed: true` and
+`integration_landed_commit` on the land. `reviewed`/`verified` carry when the
+prepared tree equals the verified tree and reset otherwise. Direct-mode items
+(the done reference is on the integration base) carry none of these fields,
+and their close behavior is unchanged.
+
 ## Testability and test linkage
 
 Every item should declare whether it requires a directly item-matched test:
@@ -333,6 +345,8 @@ not embedded `events`/`messages`. Use these event types where possible:
 - `reviewed`: independent review passed;
 - `review_failed`: independent review failed and developer work reopened;
 - `verified`: tester or automation verification passed;
+- `integration_prepared`: prepared candidate recorded on the integration base;
+- `integrated`: integration base advanced to the prepared candidate (the land);
 - `verification_failed`: verification failed and developer work reopened;
 - `verification_blocked`: verification deferred with prerequisite evidence;
 - `verification_resumed`: blocker cleared without marking verification passed;

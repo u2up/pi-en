@@ -87,6 +87,15 @@ issue work should use `repos/{repo_id}/issues/{status}/`.
 The completion metric for managers, reviewers, and testers is therefore not
 "done". It is `status: closed` with `reviewed: true` and `verified: true`.
 
+Direct mode is the default: the developer commits to the integration base, and
+`done -> reviewed -> verified -> closed` applies unchanged with no integration
+data. When the done reference is not yet reachable from the integration base
+(the developer worked on an `issue/<id>` branch), the item also needs the
+integration phase: prepare the candidate on the base, re-run review and
+verification on the prepared candidate, then land (advance the base) before
+close. Review and verification carry when the prepared tree equals the verified
+tree; they reset and the integration gate runs again when the tree changed.
+
 Other item types live under semantic type directories shared by the coordination
 domain. All requirement classes use the single root-level `requirements/`
 directory while preserving FRQ, QRQ, CRQ item-ID type codes. Decisions, domain
@@ -209,7 +218,19 @@ verification.
   `verified: false`, append a `verification_failed` event/message with failing
   tests/items, commit, and push. Developers must fix their solution rather
   than weakening unrelated previously passing tests.
-- Close: after `status: done`, `reviewed: true`, and `verified: true`, use
+- Integration prepare: for lane-mode items, run `pien coord integrate ITEM`
+  with the base, prepared commit, and prepared tree. It records
+  `integration_required: true`, `integration_base`, `integration_base_commit`,
+  `integration_prepared_commit`, and `integration_prepared_tree`, carries
+  `reviewed`/`verified` when the prepared tree matches `implementation_tree`,
+  and otherwise resets them for the integration gate.
+- Integration gate: re-run review and verification on the prepared candidate
+  when the tree changed, using the same `reviewed`/`verified` flags.
+- Integration land: after the integration gate passes, run `pien coord
+  integrate --land ITEM` to record `integration_landed: true` and
+  `integration_landed_commit`. Close is blocked until the land is recorded.
+- Close: after `status: done`, `reviewed: true`, and `verified: true` (and, in
+  lane mode, `integration_landed: true`), use
   `git mv` into `closed/`, set `status: closed`, set
   `closed: <timestamp>`, append a final `closed` event/message, commit, and
   push.

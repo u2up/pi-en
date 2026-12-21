@@ -1237,6 +1237,10 @@ coord_validate_item_candidate() {
         if ! coord_item_flag_true "$file" verified; then
           coord_die "candidate is closed but verified is not true"
         fi
+        if coord_item_flag_true "$file" integration_required \
+          && ! coord_item_flag_true "$file" integration_landed; then
+          coord_die "candidate is closed but integration has not landed"
+        fi
       fi
       if [ "$generated_id" = "1" ]; then
         if ! grep -Eq '^current:' "$file"; then
@@ -1643,6 +1647,45 @@ coord_write_implementation_ref_yaml() {
   printf '%s- repo: %s\n' "$indent" "$(coord_yaml_scalar "$repo")"
   printf '%s  branch: %s\n' "$indent" "$(coord_yaml_scalar "$branch")"
   printf '%s  commit: %s\n' "$indent" "$(coord_yaml_scalar "$commit")"
+}
+
+# Return 0 when an issue's done reference still needs the integration phase:
+# its commit is not reachable from the integration base. When the commit or the
+# base ref is unavailable in the checkout, fall back to the canonical
+# `issue/<id>` branch name so direct-mode checkouts behave as before.
+coord_issue_requires_integration() {
+  local project_dir base branch commit base_ref
+  project_dir="$1"
+  base="$2"
+  branch="$3"
+  commit="$4"
+  [ -n "$base" ] || base="main"
+  base_ref="refs/heads/$base"
+
+  if [ -n "$commit" ] \
+    && git -C "$project_dir" rev-parse --verify --quiet "${commit}^{commit}" >/dev/null 2>&1 \
+    && git -C "$project_dir" rev-parse --verify --quiet "$base_ref" >/dev/null 2>&1; then
+    if git -C "$project_dir" merge-base --is-ancestor "$commit" "$base_ref" 2>/dev/null; then
+      return 1
+    fi
+    return 0
+  fi
+
+  # Without usable history, the canonical issue branch is the lane signal.
+  case "$branch" in
+    issue/*) return 0 ;;
+  esac
+  return 1
+}
+
+# Print the tree hash for a commit in the project checkout, or nothing when
+# the commit is not available there.
+coord_ref_tree() {
+  local project_dir commit
+  project_dir="$1"
+  commit="$2"
+  [ -n "$commit" ] || return 0
+  git -C "$project_dir" rev-parse --verify --quiet "${commit}^{tree}" 2>/dev/null || true
 }
 
 coord_append_item_event_message() {

@@ -38,6 +38,7 @@ Runtime:
 Checks:
   - item status and issue status-directory consistency;
   - closed issues have reviewed: true and verified: true;
+  - closed issues that require integration have integration_landed: true;
   - new-format IDs match <KEY>-<TYPE>-<YYYYMMDD-HHMMSS>-<NNN>;
   - new-format filenames are ID-only stems;
   - type-code IDs match the YAML item type;

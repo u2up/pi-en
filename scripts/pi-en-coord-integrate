@@ -1,0 +1,298 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [ -n "${PI_EN_COORD_LIB:-}" ]; then
+  # shellcheck source=/dev/null
+  . "$PI_EN_COORD_LIB"
+else
+  script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+  # shellcheck source=pi-en-coord-lib.sh
+  . "$script_dir/pi-en-coord-lib.sh"
+fi
+
+usage() {
+  cat <<'USAGE'
+pi-en-coord-integrate - record the integration phase of a done coordination item
+
+Usage:
+  pi-en-coord-integrate [options] ITEM
+
+Prepares the candidate by default; pass --land to record the land.
+
+Options:
+  --coord-dir DIR            Coordination clone; default: PI_EN_COORD_DIR or .pi-en/coordination
+  --agent-id ID              Agent identity; default: PI_EN_COORD_AGENT_ID or USER
+  --role ROLE                Coordination role; default: PI_EN_COORD_ROLE
+  --repo-id ID               Lifecycle repository scope in repo-layout domains
+  --base BRANCH              Integration base branch; default: item integration_base,
+                             PI_EN_COORD_INTEGRATION_BASE, or main
+  --base-commit COMMIT       40-character base commit the candidate was prepared on
+  --prepared-commit COMMIT   40-character prepared candidate commit (rebased on the base)
+  --prepared-tree TREE       40-character tree hash of the prepared candidate
+  --land                     Record the land (base advanced to the prepared candidate)
+  --landed-commit COMMIT     Base commit after the land; default: prepared commit
+  --result TEXT              Result/message text
+  --no-pull                  Do not pull/rebase before recording integration
+  --no-push                  Commit but do not push after recording integration
+  --force                    Bypass the done/integration-required and gate checks
+  -h, --help                 Show this help
+
+When the prepared tree equals the tree verified at the implementation gate the
+reviewed and verified flags carry; otherwise they reset so the integration gate
+runs again on the prepared candidate. In repo-layout domains, mutating lifecycle
+operations reject issues outside --repo-id scope by default; --force does not
+bypass repo-scope protection.
+USAGE
+}
+
+coord_dir_opt=""
+agent_id="$(coord_default_agent)"
+role="$(coord_default_role)"
+result=""
+repo_id_opt=""
+base_opt=""
+base_commit_opt=""
+prepared_commit_opt=""
+prepared_tree_opt=""
+landed_commit_opt=""
+land=0
+pull_first=1
+push_after=1
+force=0
+item_query=""
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --coord-dir)
+      [ "$#" -ge 2 ] || coord_die "--coord-dir requires a value"
+      coord_dir_opt="$2"
+      shift 2
+      ;;
+    --agent-id)
+      [ "$#" -ge 2 ] || coord_die "--agent-id requires a value"
+      agent_id="$2"
+      shift 2
+      ;;
+    --role)
+      [ "$#" -ge 2 ] || coord_die "--role requires a value"
+      role="$2"
+      shift 2
+      ;;
+    --repo-id)
+      [ "$#" -ge 2 ] || coord_die "--repo-id requires a value"
+      repo_id_opt="$2"
+      shift 2
+      ;;
+    --base)
+      [ "$#" -ge 2 ] || coord_die "--base requires a value"
+      base_opt="$2"
+      shift 2
+      ;;
+    --base-commit)
+      [ "$#" -ge 2 ] || coord_die "--base-commit requires a value"
+      base_commit_opt="$2"
+      shift 2
+      ;;
+    --prepared-commit)
+      [ "$#" -ge 2 ] || coord_die "--prepared-commit requires a value"
+      prepared_commit_opt="$2"
+      shift 2
+      ;;
+    --prepared-tree)
+      [ "$#" -ge 2 ] || coord_die "--prepared-tree requires a value"
+      prepared_tree_opt="$2"
+      shift 2
+      ;;
+    --land)
+      land=1
+      shift
+      ;;
+    --landed-commit)
+      [ "$#" -ge 2 ] || coord_die "--landed-commit requires a value"
+      landed_commit_opt="$2"
+      shift 2
+      ;;
+    --result)
+      [ "$#" -ge 2 ] || coord_die "--result requires a value"
+      result="$2"
+      shift 2
+      ;;
+    --no-pull)
+      pull_first=0
+      shift
+      ;;
+    --no-push)
+      push_after=0
+      shift
+      ;;
+    --force)
+      force=1
+      shift
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      if [ -n "$item_query" ]; then
+        coord_die "unexpected extra argument: $1"
+      fi
+      item_query="$1"
+      shift
+      ;;
+  esac
+done
+
+[ -n "$item_query" ] || coord_die "item is required"
+[ -n "$agent_id" ] || coord_die "agent id must not be empty"
+
+project_dir="$(coord_project_root)"
+coord_dir="$(coord_resolve_dir "$coord_dir_opt")"
+cd "$coord_dir"
+
+if [ "$pull_first" = "1" ]; then
+  coord_pull_rebase
+fi
+
+item_path="$(coord_repo_path "$(coord_find_issue_lifecycle_item "$item_query" "$repo_id_opt" "$project_dir" "$coord_dir" "pi-en-coord-integrate")")"
+item_id="$(coord_item_value "$item_path" id || true)"
+status="$(coord_item_value "$item_path" status || true)"
+if [ -z "$item_id" ]; then
+  item_id="$(basename "$item_path")"
+  item_id="${item_id%.yaml}"
+  item_id="${item_id%.yml}"
+  item_id="${item_id%.md}"
+fi
+
+if [ "$status" = "closed" ]; then
+  coord_die "cannot integrate a closed item: $item_id"
+fi
+if [ "$status" != "done" ] && [ "$force" != "1" ]; then
+  coord_die "integration applies to done items; use --force to override"
+fi
+
+integration_required=0
+if coord_item_flag_true "$item_path" integration_required; then
+  integration_required=1
+fi
+if [ "$integration_required" = "0" ] && [ "$force" != "1" ]; then
+  coord_die "item does not require the integration phase: $item_id"
+fi
+
+base="$base_opt"
+if [ -z "$base" ]; then
+  base="$(coord_item_value "$item_path" integration_base || true)"
+fi
+[ -n "$base" ] || base="${PI_EN_COORD_INTEGRATION_BASE:-main}"
+
+validate_commit() {
+  local label value
+  label="$1"
+  value="$2"
+  [ -n "$value" ] || coord_die "$label is required"
+  if ! [[ "$value" =~ ^[0-9A-Fa-f]{40}$ ]]; then
+    coord_die "$label must be a full 40-character hash: $value"
+  fi
+}
+
+now="$(coord_timestamp_iso)"
+actor="$(coord_effective_actor "$agent_id" "$role")"
+event_id="$(coord_next_event_id "$item_path")"
+message_id="$(coord_message_id_for_event "$event_id")"
+
+candidate="$(mktemp "${TMPDIR:-/tmp}/pi-en-coord-candidate.XXXXXX")"
+trap 'rm -f "$candidate"' EXIT
+cp "$item_path" "$candidate"
+
+if [ "$land" = "1" ]; then
+  prepared_commit="$prepared_commit_opt"
+  if [ -z "$prepared_commit" ]; then
+    prepared_commit="$(coord_item_value "$item_path" integration_prepared_commit || true)"
+  fi
+  validate_commit "prepared commit" "$prepared_commit"
+  if [ "$force" != "1" ]; then
+    if ! coord_item_flag_true "$item_path" reviewed; then
+      coord_die "integration gate must pass review before the land: $item_id"
+    fi
+    if ! coord_item_flag_true "$item_path" verified; then
+      coord_die "integration gate must pass verification before the land: $item_id"
+    fi
+    if coord_item_flag_true "$item_path" integration_landed; then
+      coord_die "integration has already landed: $item_id"
+    fi
+  fi
+  landed_commit="${landed_commit_opt:-$prepared_commit}"
+  validate_commit "landed commit" "$landed_commit"
+  [ -n "$result" ] || result="Landed prepared candidate $prepared_commit on $base at $landed_commit."
+  event_type="integrated"
+  coord_set_item_values \
+    "$candidate" \
+    "integration_landed=true" \
+    "integration_landed_commit=$landed_commit" \
+    "updated=$now"
+  message="Integrate $item_id"
+else
+  validate_commit "base commit" "$base_commit_opt"
+  validate_commit "prepared commit" "$prepared_commit_opt"
+  validate_commit "prepared tree" "$prepared_tree_opt"
+  if [ "$force" != "1" ]; then
+    if ! coord_item_flag_true "$item_path" reviewed; then
+      coord_die "implementation gate must pass review before integration: $item_id"
+    fi
+    if ! coord_item_flag_true "$item_path" verified; then
+      coord_die "implementation gate must pass verification before integration: $item_id"
+    fi
+  fi
+
+  verified_tree="$(coord_item_value "$item_path" implementation_tree || true)"
+  if [ -n "$verified_tree" ] && [ "$verified_tree" = "$prepared_tree_opt" ]; then
+    carried=true
+    [ -n "$result" ] || result="Prepared candidate $prepared_commit_opt on $base from base commit $base_commit_opt (tree $prepared_tree_opt); verified tree carried."
+  else
+    carried=false
+    [ -n "$result" ] || result="Prepared candidate $prepared_commit_opt on $base from base commit $base_commit_opt (tree $prepared_tree_opt); integration gate required."
+  fi
+  event_type="integration_prepared"
+  coord_set_item_values \
+    "$candidate" \
+    "integration_base=$base" \
+    "integration_base_commit=$base_commit_opt" \
+    "integration_prepared_commit=$prepared_commit_opt" \
+    "integration_prepared_tree=$prepared_tree_opt" \
+    "integration_landed=false" \
+    "integration_landed_commit=null" \
+    "integration_carried=$carried" \
+    "updated=$now"
+  if [ "$carried" = "false" ]; then
+    coord_set_item_values "$candidate" "reviewed=false" "verified=false"
+  fi
+  message="Prepare integration $item_id"
+fi
+
+coord_set_current_pointers "$candidate" "$event_id" "$message_id"
+coord_append_item_event_message \
+  "$candidate" \
+  "$event_id" \
+  "$event_type" \
+  "$now" \
+  "$agent_id" \
+  "$role" \
+  "$message_id" \
+  "$result"
+item_path="$(coord_publish_item_candidate "$candidate" "$item_path" done "$force")"
+rm -f "$candidate"
+trap - EXIT
+
+git add "$item_path"
+if coord_git_has_staged_changes; then
+  coord_validate_subject "$message"
+  coord_git_commit "$actor" -m "$message"
+else
+  coord_note "integration state was already recorded for: $item_id"
+fi
+
+if [ "$push_after" = "1" ]; then
+  git push
+fi
+
+printf '%s\n' "$item_path"

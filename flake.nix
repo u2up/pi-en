@@ -206,6 +206,7 @@
         "pi-en-coord-done"
         "pi-en-coord-review"
         "pi-en-coord-verify"
+        "pi-en-coord-integrate"
         "pi-en-coord-close"
         "pi-en-coord-lint"
         "pi-en-coord-generate-requirements"

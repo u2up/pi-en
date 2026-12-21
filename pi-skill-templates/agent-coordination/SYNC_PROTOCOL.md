@@ -46,12 +46,20 @@ after review and verification.
    verify --block ITEM --result TEXT` with evidence instead. The reviewed done
    item stays unverified and serial automation skips it until an explicit
    `pien coord verify --resume ITEM` after the prerequisite is restored.
-10. Verification events should record exact commands and results. If an item is
+10. Optional integration phase: when the done reference is not reachable from
+    the integration base (the developer worked on an `issue/<id>` branch),
+    prepare the candidate with `pien coord integrate`, re-run the review and
+    verification gate on the prepared candidate when the prepared tree changed,
+    and then land with `pien coord integrate --land`. Close is blocked until the
+    land is recorded. Direct-mode items carry no integration data and behave as
+    before.
+11. Verification events should record exact commands and results. If an item is
     `testable: yes`, run or cite the matching project-repository script under
     `tests/items/.../<item-id>.sh`.
-11. When an item is `done`, `reviewed: true`, and `verified: true`, move it to
-    `closed/`, set `status: closed`, and append a final `closed` event.
-12. Commit and push immediately.
+12. When an item is `done`, `reviewed: true`, and `verified: true` (and, in lane
+    mode, integration has landed), move it to `closed/`, set
+    `status: closed`, and append a final `closed` event.
+13. Commit and push immediately.
 
 Requirement, decision, note, and other non-issue item types may have their own
 status values. They still use chronological events/messages and should link to

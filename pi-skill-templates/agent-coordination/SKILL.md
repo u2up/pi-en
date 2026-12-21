@@ -50,8 +50,13 @@ remotes are derived operational aliases.
    missing prerequisite prevents verification, use `pien coord verify --block`
    with `--result` instead. Resume explicitly with `pien coord verify --resume`
    once the prerequisite is restored; the review remains valid.
-9. Move an item to `closed` only after it is `done`, `reviewed: true`, and
-   `verified: true`.
+9. When the done reference is not reachable from the integration base (the
+   developer worked on an `issue/<id>` branch), run `pien coord integrate` to
+   prepare the candidate, re-run review and verification on the prepared
+   candidate when the prepared tree changed, then run `pien coord integrate
+   --land` before closing. Direct-mode items need no integration data.
+10. Move an item to `closed` only after it is `done`, `reviewed: true`, and
+    `verified: true` (and, in lane mode, integration has landed).
 
 ## Repo namespaces, item keys, and IDs
 

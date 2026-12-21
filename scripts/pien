@@ -216,6 +216,7 @@ Commands:
   done                   Existing command: pi-en-coord-done
   review                 Existing command: pi-en-coord-review
   verify                 Pass, fail, block, or resume verification
+  integrate              Record the integration phase of a done item
   close                  Existing command: pi-en-coord-close
   pull                   Existing command: pi-en-coord-pull
   push                   Existing command: pi-en-coord-push
@@ -608,6 +609,7 @@ _pien() {
       coord\ requirements\ generate) option_words="--project --coordination-dir --coord-dir --output -o --help -h" ;;
       coord\ requirements\ coverage) option_words="--project --coordination-dir --designs-dir --output -o --help -h" ;;
       coord\ verify) option_words="--coord-dir --agent-id --role --repo-id --pass --fail --block --resume --result --no-pull --no-push --force --help -h" ;;
+      coord\ integrate) option_words="--coord-dir --agent-id --role --repo-id --base --base-commit --prepared-commit --prepared-tree --land --landed-commit --result --no-pull --no-push --force --help -h" ;;
       coord\ claim|coord\ done|coord\ review|coord\ close) option_words="--coord-dir --agent-id --role --result --message --no-pull --no-push --force --pass --fail --help -h" ;;
       coord\ bootstrap) option_words="--project-root --root --remote --project --project-key --repo-id --register-repo --implementation-remote --domain-generated-file --generated-requirements-docs --dir --agent-id --bare-only --print-only --dry-run --no-status --help -h" ;;
       coord\ pull|coord\ push|coord\ lint|coord\ repo|coord\ init|coord\ clone|coord\ new) option_words="--coord-dir --repo-id --help -h" ;;
@@ -751,7 +753,7 @@ run_path_command_help() {
 coord_leaf_command_name() {
   case "$1" in
     bootstrap) printf '%s\n' pi-en-bootstrap-coordination ;;
-    init|clone|status|list|new|claim|done|review|verify|close|pull|push|lint|repo) printf 'pi-en-coord-%s\n' "$1" ;;
+    init|clone|status|list|new|claim|done|review|verify|integrate|close|pull|push|lint|repo) printf 'pi-en-coord-%s\n' "$1" ;;
     show) printf '%s\n' pi-en-coord-cat ;;
     *) return 1 ;;
   esac
@@ -950,7 +952,7 @@ case "${1:-}" in
     case "${1:-}" in
       ""|-h|--help) coord_help; exit 0 ;;
       bootstrap) shift; exec_command pi-en-bootstrap-coordination "$@" ;;
-      init|clone|status|list|new|claim|done|review|verify|close|pull|push|lint|repo)
+      init|clone|status|list|new|claim|done|review|verify|integrate|close|pull|push|lint|repo)
         subcommand="$1"
         shift
         exec_command "pi-en-coord-$subcommand" "$@"
