@@ -37,11 +37,16 @@ Options:
   --kind KIND          Lane workspace kind: worktree or clone; default:
                        workspace_lane_kind policy, then worktree
   --coord-remote URL   Remote for the lane coordination clone; default: the
-                       source coordination clone origin
+                       source coordination clone origin. Pending source
+                       coordination commits are published to this remote when
+                       it differs from the source sync remote, and lane
+                       creation refuses when the remote cannot be reached or
+                       updated
   --project-remote URL Remote for clone lanes; default: the source project
                        origin, then the source project path
   --allow-stale-coord  Create the lane even when the source coordination
-                       checkout has uncommitted or unpushed changes
+                       checkout has uncommitted or unpushed changes, or when
+                       the lane coordination remote cannot be synced
   --force              Create the lane even when workspace_mode is direct, or
                        bypass the dirty/unpushed safety checks when removing
                        a lane
@@ -384,8 +389,82 @@ absolutize_coord_remote() {
   esac
 }
 
+lane_coord_remote_cache=""
+lane_coord_remote_resolved=0
+lane_coord_remote_used=""
+
+# Resolve the remote the lane coordination clone is created from: the explicit
+# --coord-remote, else the source coordination origin, else
+# PI_EN_COORD_REMOTE. Returns non-zero when no remote can be resolved.
+lane_coord_clone_remote() {
+  local remote
+  if [ "$lane_coord_remote_resolved" = "1" ]; then
+    printf '%s\n' "$lane_coord_remote_cache"
+    return 0
+  fi
+  remote="${coord_remote_opt:-}"
+  if [ -z "$remote" ]; then
+    remote="$(git -C "$coord_dir" remote get-url origin 2>/dev/null || true)"
+  fi
+  [ -n "$remote" ] || remote="${PI_EN_COORD_REMOTE:-}"
+  [ -n "$remote" ] || return 1
+  remote="$(absolutize_coord_remote "$remote")"
+  lane_coord_remote_cache="$remote"
+  lane_coord_remote_resolved=1
+  printf '%s\n' "$remote"
+}
+
+# Resolve the remote the source checkout pushes pending commits to: the remote
+# of its sync ref (origin by default). Returns non-zero when it cannot be
+# resolved.
+source_sync_remote() {
+  local sync_ref name remote
+  sync_ref="$(coord_git_sync_ref "$coord_dir" || true)"
+  name="origin"
+  case "$sync_ref" in
+    */*) name="${sync_ref%%/*}" ;;
+  esac
+  remote="$(git -C "$coord_dir" remote get-url "$name" 2>/dev/null || true)"
+  [ -n "$remote" ] || return 1
+  absolutize_coord_remote "$remote"
+}
+
+# Print the branch ref the lane coordination remote checks out by default, so
+# pending commits land on the branch the lane clone will actually use.
+lane_remote_default_ref() {
+  local remote ref
+  remote="$1"
+  ref="$(git ls-remote --symref "$remote" HEAD 2>/dev/null \
+    | sed -n 's|^ref: \(refs/heads/[^[:space:]]*\)[[:space:]]*HEAD$|\1|p' \
+    | head -n 1)"
+  [ -n "$ref" ] || return 1
+  printf '%s\n' "$ref"
+}
+
+# Publish pending coordination commits to a lane coordination remote that is
+# not the source sync remote. Pushing to the source remote would leave the lane
+# clone stale, so the lane remote is updated directly; when that is impossible
+# lane creation refuses rather than cloning an outdated coordination state.
+publish_pending_to_lane_remote() {
+  local ahead sync_ref commits lane_remote lane_ref
+  ahead="$1"
+  sync_ref="$2"
+  commits="$3"
+  lane_remote="$4"
+  lane_ref="$(lane_remote_default_ref "$lane_remote" || true)"
+  if [ -z "$lane_ref" ]; then
+    coord_die "source coordination checkout $coord_dir has $ahead commit(s) not on $sync_ref and the lane coordination remote $lane_remote is unreachable or has no default branch (${commits%;}); make $lane_remote reachable and writable, push the coordination clone there (pien coord push), or pass --allow-stale-coord to create the lane from $lane_remote anyway"
+  fi
+  coord_note "source coordination checkout $coord_dir has $ahead commit(s) not on $sync_ref; pushing them to the lane coordination remote $lane_remote ($lane_ref) before creating the lane"
+  if git -C "$coord_dir" push "$lane_remote" "HEAD:$lane_ref"; then
+    coord_note "pushed $ahead pending coordination commit(s) to the lane coordination remote $lane_remote ($lane_ref)"
+    return 0
+  fi
+  coord_die "source coordination checkout $coord_dir has $ahead commit(s) not on $sync_ref and the push to the lane coordination remote $lane_remote ($lane_ref) failed (${commits%;}); push the coordination clone to $lane_remote (pien coord push), or pass --allow-stale-coord to create the lane from $lane_remote anyway"
+}
+
 ensure_source_coord_synced() {
-  local ahead sync_ref commits
+  local ahead sync_ref commits lane_remote sync_remote
   if [ "$allow_stale_coord" = "1" ]; then
     return 0
   fi
@@ -396,6 +475,14 @@ ensure_source_coord_synced() {
   [ "$ahead" != "0" ] || return 0
   sync_ref="$(coord_git_sync_ref "$coord_dir" || true)"
   commits="$(git -C "$coord_dir" log --oneline --no-decorate "$sync_ref..HEAD" 2>/dev/null | tr '\n' ';' || true)"
+  lane_remote="$(lane_coord_clone_remote || true)"
+  if [ -n "$lane_remote" ]; then
+    sync_remote="$(source_sync_remote || true)"
+    if [ "$lane_remote" != "$sync_remote" ]; then
+      publish_pending_to_lane_remote "$ahead" "$sync_ref" "$commits" "$lane_remote"
+      return 0
+    fi
+  fi
   coord_note "source coordination checkout $coord_dir has $ahead commit(s) not on $sync_ref; pushing them before creating the lane"
   if ( cd "$coord_dir" && coord_push_rebase_retry ); then
     coord_note "pushed $ahead pending coordination commit(s) to $sync_ref"
@@ -407,20 +494,17 @@ ensure_source_coord_synced() {
 ensure_lane_coord() {
   local remote
   if git -C "$lane_coord" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    lane_coord_remote_used="$(git -C "$lane_coord" remote get-url origin 2>/dev/null || true)"
     return 0
   fi
   if [ -e "$lane_coord" ]; then
     coord_die "lane coordination path exists but is not a Git checkout: $lane_coord"
   fi
   ensure_source_coord_synced
-  remote="${coord_remote_opt:-}"
-  if [ -z "$remote" ]; then
-    remote="$(git -C "$coord_dir" remote get-url origin 2>/dev/null || true)"
-  fi
-  [ -n "$remote" ] || remote="${PI_EN_COORD_REMOTE:-}"
+  remote="$(lane_coord_clone_remote || true)"
   [ -n "$remote" ] \
     || coord_die "coordination clone $lane_coord is missing and the source clone has no origin; pass --coord-remote"
-  remote="$(absolutize_coord_remote "$remote")"
+  lane_coord_remote_used="$remote"
 
   mkdir -p "$(dirname "$lane_coord")"
   PI_EN_COORD_PROJECT_ROOT="$lane_project" \
@@ -501,6 +585,7 @@ printf 'item=%s\n' "$item_id"
 printf 'lane=%s\n' "$lane_root"
 printf 'project_root=%s\n' "$lane_project"
 printf 'coord_dir=%s\n' "$lane_coord"
+printf 'coord_remote=%s\n' "$lane_coord_remote_used"
 printf 'branch=%s\n' "$branch"
 printf 'base=%s\n' "$base"
 printf 'created=%s\n' "$created"

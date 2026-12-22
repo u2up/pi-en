@@ -2299,8 +2299,11 @@ branch from the integration base and a project worktree under
 without rewriting the branch. Before cloning the per-lane coordination tree,
 lane creation refuses a source checkout with uncommitted changes and pushes any
 commits ahead of its remote, so a lane never silently starts from stale
-coordination; pass `--allow-stale-coord` to deliberately create a lane from the
-remote state anyway. `pien coord lane env ITEM` prints the lane
+coordination. Passing `--coord-remote` names a different remote for the lane
+coordination clone; pending commits are then pushed to that lane remote (on the
+branch the clone checks out), and lane creation refuses with a message naming
+the remote when it cannot be reached or updated. Pass `--allow-stale-coord` to
+deliberately create a lane from the remote state anyway. `pien coord lane env ITEM` prints the lane
 project and `PI_EN_COORD_DIR` exports, and `pien coord lane run ITEM -- ARGS`
 runs the unchanged per-issue serial role loop inside the lane. Pass
 `--kind clone` (or set `workspace_lane_kind: clone`) to use a separate project
