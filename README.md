@@ -2306,7 +2306,11 @@ runs the unchanged per-issue serial role loop inside the lane. Pass
 `--kind clone` (or set `workspace_lane_kind: clone`) to use a separate project
 clone, for example when the lane lives on another machine; worktrees remain the
 default. `pien coord lane policy` reports the resolved policy, and the default
-`direct` mode keeps existing behavior unchanged.
+`direct` mode keeps existing behavior unchanged. `pien coord lane remove ITEM`
+removes the lane project worktree (or clone) and its per-lane coordination
+clone while preserving the `issue/<item-id>` branch as the issue indication;
+removal refuses a lane project with uncommitted changes or with issue-branch
+commits that are not on any remote unless `--force` is given.
 
 `pien roles orchestrate` drives the implementation and integration phases for
 several lanes at once. It runs the per-issue serial role loop in each lane
@@ -2316,7 +2320,9 @@ changed it runs the integration gate (review and verification on the prepared
 candidate), and finally lands the candidate with the same compare-and-swap push
 as `pien coord integrate --land`; an optional coordination-scoped landing lease
 (`--lease`) is held only around the land. A failed integration gate reopens the
-issue through the reviewer/tester failure path with the base unmoved. The
+issue through the reviewer/tester failure path with the base unmoved. Pass
+`--reclaim-lanes` to remove each lane after its land and close, preserving the
+issue branch. The
 command supports the same bounded-exit and logging options as
 `pien roles serial` (for example `--once`, `--max-jobs`, `--max-idle-polls`,
 `--sleep`, `--dry-run`); under `workspace_mode: direct` it delegates to

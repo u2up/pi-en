@@ -109,7 +109,10 @@ of its remote, so a lane never silently starts from stale coordination; pass
 normal per-issue role loop inside a lane with
 `pien coord lane run ITEM -- [serial role args]`, or evaluate `pien coord lane
 env ITEM` before invoking the helpers yourself. Use `--kind clone` when the
-lane lives on another machine. Direct mode remains the default and unchanged.
+lane lives on another machine. Remove a lane once its work is integrated with
+`pien coord lane remove ITEM`; removal preserves the `issue/<item-id>` branch
+and refuses dirty or unpushed lane state unless `--force` is given. Direct mode
+remains the default and unchanged.
 
 Other item types live under semantic type directories shared by the coordination
 domain. All requirement classes use the single root-level `requirements/`

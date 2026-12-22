@@ -56,7 +56,8 @@ after review and verification.
     issue-branch` can use `pien coord lane ITEM` to create or reuse an isolated
     issue-branch workspace (project worktree or clone plus its own coordination
     working clone) and `pien coord lane run ITEM` to run the same per-issue role
-    loop inside it.
+    loop inside it. Remove a lane after its work is integrated with `pien coord
+    lane remove ITEM`, which preserves the `issue/<item-id>` branch.
 11. Verification events should record exact commands and results. If an item is
     `testable: yes`, run or cite the matching project-repository script under
     `tests/items/.../<item-id>.sh`.

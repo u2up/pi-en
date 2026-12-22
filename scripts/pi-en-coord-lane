@@ -18,6 +18,7 @@ Usage:
   pi-en-coord-lane [options] ITEM
   pi-en-coord-lane env [options] ITEM
   pi-en-coord-lane run [options] ITEM [-- SERIAL_ROLE_ARGS...]
+  pi-en-coord-lane remove [options] ITEM
   pi-en-coord-lane policy [options]
 
 A lane is an isolated issue workspace: an `issue/<item-id>` branch based on the
@@ -41,7 +42,9 @@ Options:
                        origin, then the source project path
   --allow-stale-coord  Create the lane even when the source coordination
                        checkout has uncommitted or unpushed changes
-  --force              Create the lane even when workspace_mode is direct
+  --force              Create the lane even when workspace_mode is direct, or
+                       bypass the dirty/unpushed safety checks when removing
+                       a lane
   -h, --help           Show this help
 
 Policy:
@@ -51,9 +54,14 @@ Policy:
   a lane. Lane creation refuses to run under direct mode unless forced.
 
 Commands:
-  env    Print `export` lines for the lane project root and PI_EN_COORD_DIR.
-  run    Create or reuse the lane, then run `pi-en-serial-roles --issue ITEM`
-         inside it; arguments after `--` are passed through.
+  env      Print `export` lines for the lane project root and PI_EN_COORD_DIR.
+  run      Create or reuse the lane, then run `pi-en-serial-roles --issue ITEM`
+           inside it; arguments after `--` are passed through.
+  remove   Remove the lane project worktree (or clone) and its per-lane
+           coordination clone. The `issue/<item-id>` branch is preserved as
+           the issue indication. Removal refuses a lane project with
+           uncommitted changes or with issue-branch commits that are not on
+           any remote, unless --force is given.
 USAGE
 }
 
@@ -63,7 +71,7 @@ serial_args=()
 
 is_lane_verb() {
   case "$1" in
-    create|env|run|policy) return 0 ;;
+    create|env|run|remove|policy) return 0 ;;
   esac
   return 1
 }
@@ -215,7 +223,7 @@ if [ -n "$kind_opt" ]; then
   kind="$kind_opt"
 fi
 
-if [ "$mode" = "direct" ] && [ "$force" != "1" ]; then
+if [ "$verb" != "remove" ] && [ "$mode" = "direct" ] && [ "$force" != "1" ]; then
   coord_die "workspace_mode is direct; set workspace_mode: issue-branch in .pi-en-coordination.yaml or the repo manifest, export PI_EN_COORD_WORKSPACE_MODE=issue-branch, or pass --force"
 fi
 
@@ -238,14 +246,16 @@ base="${base_opt:-$(coord_item_value "$item_file" integration_base || true)}"
 [ -n "$base" ] || base="${PI_EN_COORD_INTEGRATION_BASE:-main}"
 [ -n "$base" ] || base="main"
 
-if git -C "$project_root" rev-parse --verify --quiet "refs/heads/$base^{commit}" >/dev/null 2>&1; then
-  base_ref="$base"
-elif git -C "$project_root" rev-parse --verify --quiet "refs/remotes/origin/$base^{commit}" >/dev/null 2>&1; then
-  base_ref="origin/$base"
-elif git -C "$project_root" rev-parse --verify --quiet "$base^{commit}" >/dev/null 2>&1; then
-  base_ref="$base"
-else
-  coord_die "integration base not found in $project_root: $base"
+if [ "$verb" != "remove" ]; then
+  if git -C "$project_root" rev-parse --verify --quiet "refs/heads/$base^{commit}" >/dev/null 2>&1; then
+    base_ref="$base"
+  elif git -C "$project_root" rev-parse --verify --quiet "refs/remotes/origin/$base^{commit}" >/dev/null 2>&1; then
+    base_ref="origin/$base"
+  elif git -C "$project_root" rev-parse --verify --quiet "$base^{commit}" >/dev/null 2>&1; then
+    base_ref="$base"
+  else
+    coord_die "integration base not found in $project_root: $base"
+  fi
 fi
 
 branch="${branch_opt:-issue/$item_id}"
@@ -262,6 +272,108 @@ fi
 lane_root="$lanes_dir/$item_id"
 lane_project="$lane_root/project"
 lane_coord="$lane_project/.pi-en/coordination"
+
+# Print the absolute Git common directory for a checkout. A worktree lane
+# shares its common directory (refs and object store) with the source
+# checkout; a clone lane owns its own.
+lane_common_dir() {
+  ( cd "$1" && coord_abs "$(git rev-parse --git-common-dir 2>/dev/null)" ) 2>/dev/null
+}
+
+# Return 0 when the issue branch has commits that no remote-tracking ref
+# contains. A branch with nothing to lose (at or behind a remote ref) is not
+# unpushed, so a lane that never committed can be reclaimed safely. When no
+# remote is configured every branch commit is treated as unpushed.
+lane_branch_unpushed() {
+  local repo branch_name remote_refs count
+  repo="$1"
+  branch_name="$2"
+  git -C "$repo" rev-parse --verify --quiet "refs/heads/$branch_name^{commit}" >/dev/null 2>&1 || return 1
+  remote_refs="$(git -C "$repo" for-each-ref --format='%(refname)' refs/remotes/ 2>/dev/null || true)"
+  [ -n "$remote_refs" ] || return 0
+  count="$(git -C "$repo" rev-list --count "$branch_name" --not --remotes 2>/dev/null || printf '0')"
+  [ "${count:-0}" != "0" ]
+}
+
+remove_lane() {
+  local common_src common_lane removed_project coord_removed dirty unpushed is_worktree
+  removed_project="no"
+  coord_removed="no"
+  dirty="no"
+  unpushed="no"
+  is_worktree="no"
+
+  if [ ! -e "$lane_project" ] && [ ! -e "$lane_coord" ] && [ ! -e "$lane_root" ]; then
+    printf 'mode=%s\n' "$mode"
+    printf 'item=%s\n' "$item_id"
+    printf 'lane=%s\n' "$lane_root"
+    printf 'branch=%s\n' "$branch"
+    printf 'removed=no\n'
+    return 0
+  fi
+
+  if git -C "$lane_project" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    if coord_git_checkout_dirty "$lane_project"; then
+      dirty="yes"
+    fi
+    if lane_branch_unpushed "$lane_project" "$branch"; then
+      unpushed="yes"
+    fi
+    common_src="$(lane_common_dir "$project_root" || true)"
+    common_lane="$(lane_common_dir "$lane_project" || true)"
+    if [ -n "$common_src" ] && [ "$common_src" = "$common_lane" ]; then
+      is_worktree="yes"
+    fi
+  fi
+
+  if [ "$force" != "1" ]; then
+    if [ "$dirty" = "yes" ]; then
+      coord_die "lane project has uncommitted changes; commit or stash them, or pass --force to remove: $lane_project"
+    fi
+    if [ "$unpushed" = "yes" ]; then
+      coord_die "lane branch $branch has commits not pushed to any remote; push the branch, or pass --force to remove: $lane_project"
+    fi
+  fi
+
+  if [ -e "$lane_coord" ]; then
+    rm -rf "$lane_coord"
+    coord_removed="yes"
+  fi
+
+  if [ -e "$lane_project" ]; then
+    if [ "$is_worktree" = "yes" ]; then
+      if [ "$force" = "1" ]; then
+        git -C "$project_root" worktree remove --force "$lane_project" \
+          || coord_die "could not remove the lane worktree: $lane_project"
+      else
+        git -C "$project_root" worktree remove "$lane_project" \
+          || coord_die "could not remove the lane worktree: $lane_project"
+      fi
+    else
+      rm -rf "$lane_project"
+    fi
+    removed_project="yes"
+  fi
+
+  if [ -e "$lane_root" ]; then
+    rm -rf "$lane_root"
+  fi
+
+  printf 'mode=%s\n' "$mode"
+  printf 'item=%s\n' "$item_id"
+  printf 'lane=%s\n' "$lane_root"
+  printf 'branch=%s\n' "$branch"
+  printf 'removed=yes\n'
+  printf 'project_removed=%s\n' "$removed_project"
+  printf 'coord_removed=%s\n' "$coord_removed"
+  printf 'worktree=%s\n' "$is_worktree"
+  coord_note "lane removed for $item_id (branch $branch preserved)"
+}
+
+if [ "$verb" = "remove" ]; then
+  remove_lane
+  exit 0
+fi
 
 absolutize_coord_remote() {
   local remote

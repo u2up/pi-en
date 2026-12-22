@@ -231,7 +231,11 @@ per-issue serial role algorithm unchanged and adds cross-issue parallelism:
   so exactly one land wins; an optional coordination-scoped landing lease is
   held only around the land and never across the gate;
 - a failed integration gate reopens the issue through the normal
-  reviewer/tester failure path and the base is not advanced.
+  reviewer/tester failure path and the base is not advanced;
+- with `--reclaim-lanes`, a successful land and close removes the lane project
+  worktree (or clone) and its per-lane coordination clone, preserving the
+  `issue/<item-id>` branch as the issue indication so `git worktree list` and
+  disk usage stay bounded.
 
 `workspace_mode: direct` remains the default and is unchanged: `pien roles
 orchestrate` delegates to `pi-en-serial-roles` in that mode.

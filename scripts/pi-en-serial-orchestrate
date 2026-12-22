@@ -48,6 +48,12 @@ Options:
   --lease                 Hold the optional coordination landing lease around
                           each land
   --lease-ttl SECONDS     Landing lease expiry; default: 300
+  --reclaim-lanes         After a successful land and close, remove the lane
+                          project worktree (or clone) and its per-lane
+                          coordination clone, preserving the issue branch.
+                          Reclaim forces the removal because the land already
+                          recorded the lane work; the default is to keep the
+                          lane in place.
   --ui interactive|json|none
                           Pi job UI/output mode forwarded to the lane worker
   --lock-file PATH        Local lock path; default:
@@ -62,7 +68,8 @@ Lane lifecycle:
   2. run the per-issue serial role loop inside the lane (implementation gate);
   3. prepare the candidate on the integration base;
   4. run the integration gate when the prepared tree changed;
-  5. land the prepared candidate with the compare-and-swap push.
+  5. land the prepared candidate with the compare-and-swap push;
+  6. when --reclaim-lanes is set, reclaim the lane after the land and close.
 
 On an integration-gate failure the issue is reopened by the reviewer/tester
 failure path and the base is not advanced. Only one land can win at a time:
@@ -108,6 +115,7 @@ lanes="2"
 worker_opt=""
 lease=0
 lease_ttl=300
+reclaim_lanes=0
 ui_mode="interactive"
 lock_file_opt=""
 pi_en_cmd_opt=""
@@ -225,6 +233,10 @@ while [ "$#" -gt 0 ]; do
       require_value "$1" "${2:-}"
       lease_ttl="$2"
       shift 2
+      ;;
+    --reclaim-lanes)
+      reclaim_lanes=1
+      shift
       ;;
     --ui)
       require_value "$1" "${2:-}"
@@ -788,6 +800,16 @@ drive_lane() {
         "$coord_close_cmd" "${close_args[@]}" >/dev/null \
         || { note "lane $item: landed but final close failed"; return 1; }
       note "lane $item: closed"
+      if [ "$reclaim_lanes" = "1" ]; then
+        # The land recorded the lane work, so reclaim forces the removal past
+        # the unpushed-commit safety check and preserves the issue branch.
+        if "$coord_lane_cmd" remove --project-root "$project_root" \
+          --coord-dir "$coord_dir" --force "$item" >/dev/null 2>&1; then
+          note "lane $item: reclaimed"
+        else
+          note "lane $item: reclaim failed; leaving the lane in place"
+        fi
+      fi
     fi
     return 0
   fi

@@ -638,7 +638,7 @@ _pien() {
         ;;
       raw) option_words="--help -h" ;;
       roles\ serial) option_words="--agent --agent= --role --limit --coord-dir --help -h" ;;
-      roles\ orchestrate) option_words="--project-root --coord-dir --agent-id --repo-id --issue --lanes --sleep --max-jobs --max-idle-polls --once --dry-run --no-integration --worker --lease --lease-ttl --ui --lock-file --pi-en --role-manager --tools --help -h" ;;
+      roles\ orchestrate) option_words="--project-root --coord-dir --agent-id --repo-id --issue --lanes --sleep --max-jobs --max-idle-polls --once --dry-run --no-integration --worker --lease --lease-ttl --reclaim-lanes --ui --lock-file --pi-en --role-manager --tools --help -h" ;;
       recipe\ flake-agent-shell) option_words="--help -h" ;;
       web) option_words="--coord-dir --port --help -h" ;;
       install) option_words="--prefix --check-deps --url --ref --repo --artifact-url --help -h" ;;
