@@ -1149,6 +1149,42 @@ coord_pull_rebase() {
   fi
 }
 
+# Push the coordination clone, retrying after a rebase when a concurrent
+# writer advanced the remote between our pull and push. Several lanes may
+# publish independent item transitions at the same time; the rejected writer
+# rebases its local commits and retries instead of failing the lifecycle
+# command. A conflicting rebase is aborted and reported so the caller keeps a
+# clean checkout. Returns non-zero only when the retries are exhausted or the
+# rebase cannot proceed.
+coord_push_rebase_retry() {
+  local attempts attempt git_dir
+  attempts="${1:-5}"
+  case "$attempts" in
+    ''|*[!0-9]*) attempts=5 ;;
+  esac
+  attempt=0
+  while :; do
+    if git push; then
+      return 0
+    fi
+    attempt=$((attempt + 1))
+    if [ "$attempt" -ge "$attempts" ]; then
+      coord_note "coordination push still rejected after $attempts attempts"
+      return 1
+    fi
+    coord_note "coordination push rejected; pulling and retrying ($attempt/$attempts)"
+    if ! coord_pull_rebase >/dev/null 2>&1; then
+      git_dir="$(git rev-parse --absolute-git-dir 2>/dev/null || true)"
+      if [ -n "$git_dir" ] \
+        && { [ -d "$git_dir/rebase-merge" ] || [ -d "$git_dir/rebase-apply" ]; }; then
+        git rebase --abort >/dev/null 2>&1 || true
+      fi
+      coord_note "coordination push could not be rebased cleanly"
+      return 1
+    fi
+  done
+}
+
 coord_repo_path() {
   local path
   path="$1"

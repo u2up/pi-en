@@ -100,6 +100,7 @@ Usage:
   pien coord <command> [args...]
   pien behavior <command> [args...]
   pien roles serial [args...]
+  pien roles orchestrate [args...]
   pien recipe flake-agent-shell
   pien install [args...]
   pien update [args...]
@@ -118,6 +119,7 @@ Commands:
   coord               Coordination helpers (existing commands: pi-en-coord-*)
   behavior            Project-owned behavior specifications
   roles serial        Serial role orchestrator (existing command: pi-en-serial-roles)
+  roles orchestrate   Implementation/integration lane orchestrator
   recipe              Print non-mutating integration recipes
   install             Non-Nix installer (existing command: pi-en-install-non-nix)
   update              Context-specific updater (existing command: pi-en-update)
@@ -264,9 +266,12 @@ pien roles - role orchestration commands
 
 Usage:
   pien roles serial [args...]
+  pien roles orchestrate [args...]
 
 Commands:
-  serial  Run serial role orchestration (existing command: pi-en-serial-roles)
+  serial       Run serial role orchestration (existing command: pi-en-serial-roles)
+  orchestrate  Drive implementation and integration lanes (existing command:
+               pi-en-serial-orchestrate); delegates to serial under direct mode
 USAGE
 }
 
@@ -575,7 +580,10 @@ _pien() {
     web) command_path="web" ;;
     roles)
       command_path="roles"
-      [ "${words[2]:-}" = "serial" ] && command_path="roles serial"
+      case "${words[2]:-}" in
+        serial) command_path="roles serial" ;;
+        orchestrate) command_path="roles orchestrate" ;;
+      esac
       ;;
     recipe)
       command_path="recipe"
@@ -630,6 +638,7 @@ _pien() {
         ;;
       raw) option_words="--help -h" ;;
       roles\ serial) option_words="--agent --agent= --role --limit --coord-dir --help -h" ;;
+      roles\ orchestrate) option_words="--project-root --coord-dir --agent-id --repo-id --issue --lanes --sleep --max-jobs --max-idle-polls --once --dry-run --no-integration --worker --lease --lease-ttl --ui --lock-file --pi-en --role-manager --tools --help -h" ;;
       recipe\ flake-agent-shell) option_words="--help -h" ;;
       web) option_words="--coord-dir --port --help -h" ;;
       install) option_words="--prefix --check-deps --url --ref --repo --artifact-url --help -h" ;;
@@ -663,7 +672,7 @@ _pien() {
       esac
       ;;
     roles)
-      [ "$cword" -eq 2 ] && COMPREPLY=( $(_pien_comp_words "serial") )
+      [ "$cword" -eq 2 ] && COMPREPLY=( $(_pien_comp_words "serial orchestrate") )
       ;;
     recipe)
       [ "$cword" -eq 2 ] && COMPREPLY=( $(_pien_comp_words "flake-agent-shell") )
@@ -681,7 +690,7 @@ _pien() {
             requirements) [ "$cword" -eq 4 ] && COMPREPLY=( $(_pien_comp_words "generate coverage") ) ;;
           esac
           ;;
-        roles) [ "$cword" -eq 3 ] && COMPREPLY=( $(_pien_comp_words "serial") ) ;;
+        roles) [ "$cword" -eq 3 ] && COMPREPLY=( $(_pien_comp_words "serial orchestrate") ) ;;
         recipe) [ "$cword" -eq 3 ] && COMPREPLY=( $(_pien_comp_words "flake-agent-shell") ) ;;
         completion) [ "$cword" -eq 3 ] && COMPREPLY=( $(_pien_comp_words "bash") ) ;;
       esac
@@ -800,6 +809,7 @@ help_dispatch() {
       case "${1:-}" in
         ""|-h|--help) roles_help ;;
         serial) run_command_help pi-en-serial-roles ;;
+        orchestrate) run_command_help pi-en-serial-orchestrate ;;
         *) unknown help roles "$1" ;;
       esac
       ;;
@@ -996,6 +1006,19 @@ case "${1:-}" in
           esac
         fi
         exec_command pi-en-serial-roles "$@"
+        ;;
+      orchestrate)
+        shift
+        parse_agent_options "$@"
+        set -- "${agent_args[@]}"
+        require_capability 'serial role automation'
+        if [ "${PI_EN_INSIDE_SANDBOX:-0}" = "1" ]; then
+          case "${1:-}" in
+            -h|--help) run_command_help pi-en-serial-orchestrate; exit 0 ;;
+            *) sandbox_outer_only roles orchestrate "$@" ;;
+          esac
+        fi
+        exec_command pi-en-serial-orchestrate "$@"
         ;;
       *) unknown roles "${1:-}" ;;
     esac

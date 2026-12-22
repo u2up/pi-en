@@ -214,7 +214,27 @@ The orchestrator should fail closed:
 
 ## Migration to parallel workers
 
-Once the serial orchestrator is stable, the same selection and role prompts can
-be reused by parallel workers. Parallel mode should first move to per-role or
-per-item clones/worktrees and add reviewer/tester lease claims before allowing
-multiple workers to act concurrently.
+The per-issue implementation and integration orchestrator is implemented as
+`pien roles orchestrate` (`scripts/pi-en-serial-orchestrate`). It keeps the
+per-issue serial role algorithm unchanged and adds cross-issue parallelism:
+
+- each issue runs in its own lane (`issue/<item-id>` branch, project worktree
+  or clone, and per-lane coordination working clone) created by
+  `pien coord lane`;
+- the orchestrator runs up to `--lanes` lane workers, one issue per lane, and
+  the roles inside a lane remain serial;
+- after the implementation gate, the candidate is rebased onto the current
+  integration base; when the prepared tree changed, the reviewer and tester
+  roles run again on the prepared candidate (the integration gate) before the
+  base advances;
+- the land uses the compare-and-swap push from `pien coord integrate --land`,
+  so exactly one land wins; an optional coordination-scoped landing lease is
+  held only around the land and never across the gate;
+- a failed integration gate reopens the issue through the normal
+  reviewer/tester failure path and the base is not advanced.
+
+`workspace_mode: direct` remains the default and is unchanged: `pien roles
+orchestrate` delegates to `pi-en-serial-roles` in that mode.
+
+Cross-machine scheduling, a central queue, and per-role leases remain
+deliberately out of scope; the per-issue serial role algorithm stays intact.

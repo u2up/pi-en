@@ -28,6 +28,7 @@ command_names=(
   pi-en-coord-generate-requirements-coverage
   pi-en-coord-upgrade-rules
   pi-en-serial-roles
+  pi-en-serial-orchestrate
   pi-en-install-non-nix
   pi-en-update
   pi-en-uninstall
@@ -740,6 +741,7 @@ chmod +x "$share_dir/scripts"/pi-en-coord-* \
   "$share_dir/scripts/pi-en-launcher" \
   "$share_dir/scripts/pien" \
   "$share_dir/scripts/pi-en-serial-roles" \
+  "$share_dir/scripts/pi-en-serial-orchestrate" \
   "$share_dir/scripts/pi-en-install-non-nix"
 
 # Pinned older payloads may predate these host-native adapters. Only remove

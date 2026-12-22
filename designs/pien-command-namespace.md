@@ -140,6 +140,7 @@ The Pi launch and runtime rows below apply when Pi is selected.
 | `pien coord requirements generate [...]` | `pi-en-coord-generate-requirements [...]` |
 | `pien coord requirements coverage [...]` | `pi-en-coord-generate-requirements-coverage [...]` |
 | `pien roles serial [options]` | `pi-en-serial-roles [options]` |
+| `pien roles orchestrate [options]` | `pi-en-serial-orchestrate [options]` |
 | `pien install [options]` | `pi-en-install-non-nix [options]` |
 | `pien update [options]` | context-specific `pi-en-update [options]` |
 | `pien uninstall [options]` | `pi-en-uninstall [options]` |

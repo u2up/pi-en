@@ -46,6 +46,7 @@ for name in \
   pi-en-coord-push pi-en-coord-lint pi-en-coord-repo \
   pi-en-coord-upgrade-rules pi-en-coord-generate-requirements \
   pi-en-coord-generate-requirements-coverage pi-en-serial-roles \
+  pi-en-serial-orchestrate \
   pi-en-install-non-nix pi-en-update pi-en-uninstall pi-en-web; do
   make_stub "$name"
 done
@@ -103,6 +104,7 @@ run_case $'cmd=pi-en-coord-upgrade-rules\narg=--check' coord rules upgrade --che
 run_case $'cmd=pi-en-coord-generate-requirements\narg=--repo-id\narg=pi-en' coord requirements generate --repo-id pi-en
 run_case $'cmd=pi-en-coord-generate-requirements-coverage' coord requirements coverage
 run_case $'cmd=pi-en-serial-roles\narg=--role\narg=developer' roles serial --role developer
+run_case $'cmd=pi-en-serial-orchestrate\narg=--lanes\narg=2' roles orchestrate --lanes 2
 run_case $'cmd=pi-en-install-non-nix\narg=--prefix\narg=/tmp/pien' install --prefix /tmp/pien
 run_case $'cmd=pi-en-update\narg=--prefix\narg=/tmp/pien' update --prefix /tmp/pien
 run_case $'cmd=pi-en-uninstall\narg=--prefix\narg=/tmp/pien' uninstall --prefix /tmp/pien
@@ -291,6 +293,7 @@ assert_no_completion codex -- --agent c
 assert_no_completion claude -- --agent cl
 assert_completion coverage coord requirements c
 assert_completion serial roles s
+assert_completion orchestrate roles o
 assert_completion web w
 assert_completion --coord-dir web --
 assert_completion --port web --

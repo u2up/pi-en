@@ -234,7 +234,7 @@ else
 fi
 
 if [ "$push_after" = "1" ]; then
-  git push
+  coord_push_rebase_retry
 fi
 
 printf '%s\n' "$item_path"

@@ -214,6 +214,7 @@
         "pi-en-coord-generate-requirements-coverage"
         "pi-en-coord-upgrade-rules"
         "pi-en-serial-roles"
+        "pi-en-serial-orchestrate"
       ];
 
       mkAgentCoordSupport = pkgs:
@@ -225,6 +226,7 @@
           chmod +x "$out/share/pi-en/scripts"/pi-en-coord-* \
             "$out/share/pi-en/scripts/pi-en-bootstrap-coordination" \
             "$out/share/pi-en/scripts/pi-en-serial-roles" \
+            "$out/share/pi-en/scripts/pi-en-serial-orchestrate" \
             "$out/share/pi-en/scripts/pien" \
             "$out/share/pi-en/scripts/pi-en-install-non-nix"
         '';
@@ -556,6 +558,7 @@
             pien coord requirements coverage --help >/dev/null
             pien help coord requirements generate >/dev/null
             pien roles serial --help >/dev/null
+            pien roles orchestrate --help >/dev/null
             pien completion bash >/dev/null
             pien install --help >/dev/null
             pien update --help >/dev/null

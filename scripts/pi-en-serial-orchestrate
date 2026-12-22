@@ -1,0 +1,852 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+if [ -n "${PI_EN_COORD_LIB:-}" ]; then
+  # shellcheck source=/dev/null
+  . "$PI_EN_COORD_LIB"
+else
+  # shellcheck source=pi-en-coord-lib.sh
+  . "$script_dir/pi-en-coord-lib.sh"
+fi
+
+usage() {
+  cat <<'USAGE'
+pi-en-serial-orchestrate - drive implementation and integration lanes
+
+Usage:
+  pi-en-serial-orchestrate [options]
+
+Runs the per-issue serial role loop in isolated lanes and then drives the
+integration phase for each lane: prepare the candidate on the integration
+base, run the integration gate when the prepared tree changed, and land with
+the compare-and-swap push. Under workspace_mode: direct the command delegates
+to pi-en-serial-roles so the existing serial loop is unchanged.
+
+Options:
+  --project-root DIR      Source project checkout; default: Git root or $PWD
+  --coord-dir DIR         Source coordination checkout; default: PI_EN_COORD_DIR
+                          or PROJECT/.pi-en/coordination
+  --agent-id ID           Coordination agent identity; default: PI_EN_COORD_AGENT_ID or USER
+  --repo-id ID            Repo scope in repo-layout domains; default: config or remote
+  --issue ID              Limit this run to one explicit coordination issue ID;
+                          repeat for an ordered batch
+  --lanes N               Maximum concurrent lanes; default: 2
+  --sleep SECONDS         Idle poll sleep interval; default: 30
+  --max-jobs N            Stop after completing N lanes
+  --max-idle-polls N      Stop after N idle polls with no work and no lane
+  --once                  One bounded pass; same as --max-jobs 1 and
+                          --max-idle-polls 1 when those are unset
+  --dry-run               Print the resolved policy and lane plan without
+                          creating lanes or invoking workers
+  --no-integration        Run only the implementation lane phase
+  --no-close              Do not final-close the item after a successful land
+  --worker COMMAND        Override the lane worker (test hook). The worker is
+                          invoked with the item ID and the
+                          PI_EN_ORCHESTRATE_{PHASE,ITEM,PROJECT,COORD,BRANCH,BASE,AGENT_ID}
+                          environment; default: run pi-en-serial-roles in the lane
+  --lease                 Hold the optional coordination landing lease around
+                          each land
+  --lease-ttl SECONDS     Landing lease expiry; default: 300
+  --ui interactive|json|none
+                          Pi job UI/output mode forwarded to the lane worker
+  --lock-file PATH        Local lock path; default:
+                          .pi-en/locks/pi-en-serial-orchestrate.lock
+  --pi-en COMMAND         pi-en launcher forwarded to the lane worker
+  --role-manager PATH     Role-manager package forwarded to the lane worker
+  --tools LIST            Tool allowlist forwarded to the lane worker
+  -h, --help              Show this help
+
+Lane lifecycle:
+  1. create or reuse the issue lane with pi-en-coord-lane;
+  2. run the per-issue serial role loop inside the lane (implementation gate);
+  3. prepare the candidate on the integration base;
+  4. run the integration gate when the prepared tree changed;
+  5. land the prepared candidate with the compare-and-swap push.
+
+On an integration-gate failure the issue is reopened by the reviewer/tester
+failure path and the base is not advanced. Only one land can win at a time:
+the CAS push is the correctness primitive and the optional landing lease is an
+optimization held only around the land.
+USAGE
+}
+
+note() {
+  printf 'pi-en-serial-orchestrate: %s\n' "$*" >&2
+}
+
+die() {
+  printf 'pi-en-serial-orchestrate: %s\n' "$*" >&2
+  exit 1
+}
+
+is_nonnegative_int() {
+  case "$1" in
+    ''|*[!0-9]*) return 1 ;;
+    *) return 0 ;;
+  esac
+}
+
+project_root_opt=""
+coord_dir_opt=""
+agent_id="$(coord_default_agent)"
+repo_id_opt=""
+sleep_seconds="30"
+max_jobs=""
+max_idle_polls=""
+once=0
+dry_run=0
+no_integration=0
+close_after_land=1
+lanes="2"
+worker_opt=""
+lease=0
+lease_ttl=300
+ui_mode="interactive"
+lock_file_opt=""
+pi_en_cmd_opt=""
+role_manager_opt=""
+tools="${PI_EN_BWRAP_DEFAULT_TOOLS:-read,bash,edit,write,grep,find,ls}"
+remote_name="origin"
+requested_issue_ids=()
+serial_all_args=()
+worker_serial_args=()
+
+require_value() {
+  [ -n "${2:-}" ] || die "$1 requires a value"
+}
+
+add_requested_issue_id() {
+  local id existing
+  id="$1"
+  [ -n "$id" ] || die "--issue requires a non-empty ID"
+  for existing in "${requested_issue_ids[@]}"; do
+    [ "$existing" != "$id" ] || die "duplicate --issue ID: $id"
+  done
+  requested_issue_ids+=("$id")
+}
+
+explicit_issue_mode() {
+  [ "${#requested_issue_ids[@]}" -gt 0 ]
+}
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --project-root)
+      require_value "$1" "${2:-}"
+      project_root_opt="$2"
+      serial_all_args+=(--project-root "$2")
+      shift 2
+      ;;
+    --coord-dir)
+      require_value "$1" "${2:-}"
+      coord_dir_opt="$2"
+      serial_all_args+=(--coord-dir "$2")
+      shift 2
+      ;;
+    --agent-id)
+      require_value "$1" "${2:-}"
+      agent_id="$2"
+      serial_all_args+=(--agent-id "$2")
+      shift 2
+      ;;
+    --repo-id)
+      require_value "$1" "${2:-}"
+      repo_id_opt="$2"
+      shift 2
+      ;;
+    --issue)
+      require_value "$1" "${2:-}"
+      add_requested_issue_id "$2"
+      serial_all_args+=(--issue "$2")
+      shift 2
+      ;;
+    --lanes)
+      require_value "$1" "${2:-}"
+      is_nonnegative_int "$2" || die "--lanes must be a non-negative integer"
+      [ "$2" -ge 1 ] || die "--lanes must be at least 1"
+      lanes="$2"
+      shift 2
+      ;;
+    --sleep|--poll-interval)
+      require_value "$1" "${2:-}"
+      sleep_seconds="$2"
+      serial_all_args+=(--sleep "$2")
+      shift 2
+      ;;
+    --max-jobs)
+      require_value "$1" "${2:-}"
+      is_nonnegative_int "$2" || die "--max-jobs must be a non-negative integer"
+      max_jobs="$2"
+      serial_all_args+=(--max-jobs "$2")
+      shift 2
+      ;;
+    --max-idle-polls)
+      require_value "$1" "${2:-}"
+      is_nonnegative_int "$2" || die "--max-idle-polls must be a non-negative integer"
+      max_idle_polls="$2"
+      serial_all_args+=(--max-idle-polls "$2")
+      shift 2
+      ;;
+    --once)
+      once=1
+      serial_all_args+=(--once)
+      shift
+      ;;
+    --dry-run)
+      dry_run=1
+      serial_all_args+=(--dry-run)
+      shift
+      ;;
+    --no-integration)
+      no_integration=1
+      shift
+      ;;
+    --no-close)
+      close_after_land=0
+      shift
+      ;;
+    --worker)
+      require_value "$1" "${2:-}"
+      worker_opt="$2"
+      shift 2
+      ;;
+    --lease)
+      lease=1
+      shift
+      ;;
+    --lease-ttl)
+      require_value "$1" "${2:-}"
+      lease_ttl="$2"
+      shift 2
+      ;;
+    --ui)
+      require_value "$1" "${2:-}"
+      case "$2" in
+        interactive|json|none) ui_mode="$2" ;;
+        *) die "--ui must be interactive, json, or none" ;;
+      esac
+      serial_all_args+=(--ui "$2")
+      worker_serial_args+=(--ui "$2")
+      shift 2
+      ;;
+    --lock-file)
+      require_value "$1" "${2:-}"
+      lock_file_opt="$2"
+      serial_all_args+=(--lock-file "$2")
+      shift 2
+      ;;
+    --pi-en)
+      require_value "$1" "${2:-}"
+      pi_en_cmd_opt="$2"
+      serial_all_args+=(--pi-en "$2")
+      worker_serial_args+=(--pi-en "$2")
+      shift 2
+      ;;
+    --role-manager)
+      require_value "$1" "${2:-}"
+      role_manager_opt="$2"
+      serial_all_args+=(--role-manager "$2")
+      worker_serial_args+=(--role-manager "$2")
+      shift 2
+      ;;
+    --tools)
+      require_value "$1" "${2:-}"
+      tools="$2"
+      serial_all_args+=(--tools "$2")
+      worker_serial_args+=(--tools "$2")
+      shift 2
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    --)
+      shift
+      [ "$#" -eq 0 ] || die "unexpected positional arguments: $*"
+      break
+      ;;
+    --*)
+      die "unknown option: $1"
+      ;;
+    *)
+      die "unexpected argument: $1"
+      ;;
+  esac
+done
+
+[ -n "$agent_id" ] || die "agent id must not be empty"
+if [ "$once" = "1" ]; then
+  [ -n "$max_jobs" ] || max_jobs=1
+  [ -n "$max_idle_polls" ] || max_idle_polls=1
+fi
+
+resolve_helper() {
+  local name
+  name="$1"
+  if [ -x "$script_dir/$name" ]; then
+    printf '%s\n' "$script_dir/$name"
+    return 0
+  fi
+  command -v "$name" 2>/dev/null || die "helper not found on PATH: $name"
+}
+
+resolve_project_root() {
+  local root
+  if [ -n "$project_root_opt" ]; then
+    root="$(coord_abs "$project_root_opt")"
+  else
+    root="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+    [ -n "$root" ] || root="$(pwd -P)"
+    root="$(coord_abs "$root")"
+  fi
+  [ -d "$root" ] || die "project root does not exist: $root"
+  git -C "$root" rev-parse --is-inside-work-tree >/dev/null 2>&1 \
+    || die "project root is not a Git working tree: $root"
+  printf '%s\n' "$root"
+}
+
+resolve_coord_dir() {
+  local project_root candidate expected
+  project_root="$1"
+  if [ -n "$coord_dir_opt" ]; then
+    candidate="$coord_dir_opt"
+  elif [ -n "${PI_EN_COORD_DIR:-}" ]; then
+    candidate="$PI_EN_COORD_DIR"
+  else
+    candidate=".pi-en/coordination"
+  fi
+  case "$candidate" in
+    /*) candidate="$(coord_abs_lexical "$candidate")" ;;
+    *) candidate="$(coord_abs_lexical "$project_root/$candidate")" ;;
+  esac
+  expected="$(coord_abs_lexical "$project_root/.pi-en/coordination")"
+  [ "$candidate" = "$expected" ] \
+    || die "coordination checkout must be project-local: $expected"
+  [ "$(coord_abs "$candidate")" = "$candidate" ] \
+    || die "coordination checkout must be a real project-local clone, not a symlink: $expected"
+  [ -d "$candidate/.git" ] || die "not a coordination Git repo: $candidate"
+  [ -f "$candidate/AGENTS.md" ] || die "coordination dir is missing AGENTS.md: $candidate"
+  printf '%s\n' "$candidate"
+}
+
+project_root="$(resolve_project_root)"
+coord_dir="$(resolve_coord_dir "$project_root")"
+
+# Resolve the repo scope used for lane discovery. Environment and the
+# implementation config take precedence, then the coordination registry.
+repo_id=""
+if [ -d "$coord_dir/repos" ]; then
+  repo_id="${repo_id_opt:-${PI_EN_COORD_REPO_ID:-}}"
+  if [ -z "$repo_id" ]; then
+    repo_id="$(cd "$project_root" && coord_resolve_repo_id "" "$coord_dir")" \
+      || die "could not resolve the repository scope"
+  fi
+  [ -n "$repo_id" ] || die "could not resolve the repository scope"
+fi
+
+mode="$(coord_workspace_mode "$project_root" "$coord_dir")"
+
+acquire_lock() {
+  local lock_file lock_dir old_pid
+  lock_file="$1"
+  lock_dir="$(dirname "$lock_file")"
+  mkdir -p "$lock_dir"
+  if ( set -o noclobber; printf '%s\n' "$$" >"$lock_file" ) 2>/dev/null; then
+    trap 'release_lock' EXIT
+    trap 'release_lock; exit 130' INT
+    trap 'release_lock; exit 143' TERM
+    return
+  fi
+  old_pid="$(cat "$lock_file" 2>/dev/null || true)"
+  if [ -n "$old_pid" ] && printf '%s' "$old_pid" | grep -Eq '^[0-9]+$' \
+    && ! kill -0 "$old_pid" 2>/dev/null; then
+    rm -f "$lock_file"
+    if ( set -o noclobber; printf '%s\n' "$$" >"$lock_file" ) 2>/dev/null; then
+      trap 'release_lock' EXIT
+      trap 'release_lock; exit 130' INT
+      trap 'release_lock; exit 143' TERM
+      return
+    fi
+  fi
+  if [ -n "$old_pid" ]; then
+    die "lock is already held at $lock_file by pid $old_pid"
+  fi
+  die "lock is already held at $lock_file"
+}
+
+release_lock() {
+  if [ -n "${lock_file:-}" ] && [ -f "$lock_file" ]; then
+    if [ "$(cat "$lock_file" 2>/dev/null || true)" = "$$" ]; then
+      rm -f "$lock_file"
+    fi
+  fi
+}
+
+# Under direct mode the orchestrator is a thin pass-through: the existing
+# serial role loop is unchanged and remains the default.
+if [ "$mode" != "issue-branch" ]; then
+  note "workspace_mode is $mode; delegating to the serial role loop"
+  serial_cmd="$(resolve_helper pi-en-serial-roles)"
+  exec "$serial_cmd" "${serial_all_args[@]}"
+fi
+
+if [ -n "$lock_file_opt" ]; then
+  case "$lock_file_opt" in
+    /*) lock_file="$(coord_abs_lexical "$lock_file_opt")" ;;
+    *) lock_file="$(coord_abs_lexical "$project_root/$lock_file_opt")" ;;
+  esac
+else
+  lock_file="$project_root/.pi-en/locks/pi-en-serial-orchestrate.lock"
+fi
+(
+  cd "$project_root"
+  coord_ensure_operational_root_excluded "$lock_file"
+)
+acquire_lock "$lock_file"
+
+coord_lane_cmd="$(resolve_helper pi-en-coord-lane)"
+coord_integrate_cmd="$(resolve_helper pi-en-coord-integrate)"
+coord_pull_cmd="$(resolve_helper pi-en-coord-pull)"
+coord_close_cmd="$(resolve_helper pi-en-coord-close)"
+
+item_rel() {
+  local coord item
+  coord="$1"
+  item="$2"
+  ( cd "$coord" && coord_find_item "$item" )
+}
+
+item_field() {
+  local coord item key rel
+  coord="$1"
+  item="$2"
+  key="$3"
+  rel="$(item_rel "$coord" "$item")" || return 1
+  coord_item_value "$coord/$rel" "$key"
+}
+
+item_flag() {
+  local coord item key rel
+  coord="$1"
+  item="$2"
+  key="$3"
+  rel="$(item_rel "$coord" "$item")" || return 1
+  coord_item_flag_true "$coord/$rel" "$key"
+}
+
+item_id_for_path() {
+  local file id
+  file="$1"
+  id="$(coord_item_value "$file" id || true)"
+  if [ -z "$id" ]; then
+    id="$(basename "$file")"
+    id="${id%.yaml}"
+    id="${id%.yml}"
+    id="${id%.md}"
+  fi
+  printf '%s\n' "$id"
+}
+
+discover_candidate_paths() {
+  local base_rel status owner file
+  if [ -d "$coord_dir/repos" ]; then
+    base_rel="repos/$repo_id/issues"
+  else
+    base_rel="issues"
+  fi
+  for status_dir in open done; do
+    [ -d "$coord_dir/$base_rel/$status_dir" ] || continue
+    for file in "$coord_dir/$base_rel/$status_dir"/*.yaml; do
+      [ -e "$file" ] || continue
+      status="$(coord_item_value "$file" status | tr '[:upper:]' '[:lower:]')"
+      owner="$(coord_item_value "$file" owner || true)"
+      case "$status_dir/$status" in
+        open/open|open/claimed)
+          if [ -z "$owner" ] || [ "$owner" = "$agent_id" ]; then
+            printf '%s\n' "$file"
+          fi
+          ;;
+        done/done)
+          if coord_item_flag_true "$file" integration_required \
+            && ! coord_item_flag_true "$file" integration_landed; then
+            printf '%s\n' "$file"
+          fi
+          ;;
+      esac
+    done
+  done
+}
+
+# Print the next item ID that still needs a lane, considering explicit --issue
+# batches first and then the discovered queue.
+next_candidate() {
+  local file item_id path
+  if explicit_issue_mode; then
+    for item_id in "${requested_issue_ids[@]}"; do
+      if path="$(item_rel "$coord_dir" "$item_id" 2>/dev/null)"; then
+        file="$coord_dir/$path"
+        if candidate_needs_lane "$file" && ! dispatched_contains "$item_id"; then
+          printf '%s\n' "$item_id"
+          return 0
+        fi
+      fi
+    done
+    return 1
+  fi
+  while IFS= read -r file; do
+    [ -n "$file" ] || continue
+    item_id="$(item_id_for_path "$file")"
+    if candidate_needs_lane "$file" && ! dispatched_contains "$item_id"; then
+      printf '%s\n' "$item_id"
+      return 0
+    fi
+  done < <(discover_candidate_paths)
+  return 1
+}
+
+candidate_needs_lane() {
+  local file status owner
+  file="$1"
+  status="$(coord_item_value "$file" status | tr '[:upper:]' '[:lower:]')"
+  owner="$(coord_item_value "$file" owner || true)"
+  case "$status" in
+    open|claimed)
+      [ -z "$owner" ] || [ "$owner" = "$agent_id" ] || return 1
+      return 0
+      ;;
+    done)
+      coord_item_flag_true "$file" integration_required || return 1
+      coord_item_flag_true "$file" integration_landed && return 1
+      return 0
+      ;;
+  esac
+  return 1
+}
+
+dispatch_pids=()
+dispatch_items=()
+handled_items=()
+
+dispatched_contains() {
+  local item id
+  item="$1"
+  for id in "${handled_items[@]}"; do
+    [ "$id" = "$item" ] && return 0
+  done
+  return 1
+}
+
+run_worker() {
+  local phase item project coord branch base
+  phase="$1"
+  item="$2"
+  project="$3"
+  coord="$4"
+  branch="$5"
+  base="$6"
+  if [ -n "$worker_opt" ]; then
+    PI_EN_ORCHESTRATE_PHASE="$phase" \
+    PI_EN_ORCHESTRATE_ITEM="$item" \
+    PI_EN_ORCHESTRATE_PROJECT="$project" \
+    PI_EN_ORCHESTRATE_COORD="$coord" \
+    PI_EN_ORCHESTRATE_BRANCH="$branch" \
+    PI_EN_ORCHESTRATE_BASE="$base" \
+    PI_EN_ORCHESTRATE_AGENT_ID="$agent_id" \
+      "$worker_opt" "$item"
+    return $?
+  fi
+  local serial_cmd args=()
+  serial_cmd="$(resolve_helper pi-en-serial-roles)"
+  args=(--project-root "$project" --coord-dir "$coord" --agent-id "$agent_id" --issue "$item")
+  args+=("${worker_serial_args[@]}")
+  "$serial_cmd" "${args[@]}"
+}
+
+# Prepare and land one item. The lane project holds the candidate on the issue
+# branch; the integration base is fetched fresh so a moved base is detected
+# before the initial prepare. Returns 0 when the base advanced.
+integrate_item() {
+  local item project coord branch base
+  item="$1"
+  project="$2"
+  coord="$3"
+  branch="$4"
+  base="$5"
+  local base_commit candidate upstream prepared prepared_tree attempt prepared_now rc land_args
+
+  note "lane $item: preparing integration on $base"
+  git -C "$project" fetch --quiet --force "$remote_name" \
+    "refs/heads/$base:refs/pi-en/orchestrate-base" \
+    || { note "lane $item: cannot fetch $base from $remote_name"; return 1; }
+  base_commit="$(git -C "$project" rev-parse --verify --quiet refs/pi-en/orchestrate-base || true)"
+  [ -n "$base_commit" ] || { note "lane $item: cannot resolve the integration base"; return 1; }
+  candidate="$(git -C "$project" rev-parse --verify --quiet "refs/heads/$branch^{commit}" || true)"
+  [ -n "$candidate" ] || { note "lane $item: cannot resolve the issue branch $branch"; return 1; }
+
+  upstream="$(git -C "$project" merge-base "$candidate" "$base_commit" 2>/dev/null || true)"
+  [ -n "$upstream" ] || upstream="$base_commit"
+  if ! prepared="$(coord_project_rebase_onto "$project" "$base_commit" "$upstream" "$candidate")"; then
+    note "lane $item: rebase conflict while preparing the integration candidate"
+    return 1
+  fi
+  prepared_tree="$(coord_ref_tree "$project" "$prepared")"
+  "$coord_integrate_cmd" \
+    --coord-dir "$coord" \
+    --agent-id "$agent_id" \
+    --role developer \
+    --base "$base" \
+    --base-commit "$base_commit" \
+    --prepared-commit "$prepared" \
+    --prepared-tree "$prepared_tree" \
+    "$item" \
+    || { note "lane $item: integration prepare failed"; return 1; }
+
+  attempt=0
+  while :; do
+    attempt=$((attempt + 1))
+    if [ "$attempt" -gt 5 ]; then
+      note "lane $item: integration did not converge after $attempt attempts"
+      return 1
+    fi
+
+    if ! item_flag "$coord" "$item" integration_carried; then
+      prepared_now="$(item_field "$coord" "$item" integration_prepared_commit || true)"
+      [ -n "$prepared_now" ] || { note "lane $item: missing prepared commit"; return 1; }
+      note "lane $item: running the integration gate on $prepared_now"
+      git -C "$project" checkout --quiet --detach "$prepared_now" \
+        || { note "lane $item: cannot check out the prepared candidate"; return 1; }
+      run_worker integration "$item" "$project" "$coord" "$branch" "$base" || true
+      git -C "$project" checkout --quiet "$branch" \
+        || { note "lane $item: cannot restore the issue branch"; return 1; }
+      if ! item_flag "$coord" "$item" reviewed \
+        || ! item_flag "$coord" "$item" verified; then
+        note "lane $item: integration gate failed; the base was not advanced"
+        return 1
+      fi
+    fi
+
+    land_args=(
+      --coord-dir "$coord"
+      --agent-id "$agent_id"
+      --role developer
+      --land
+      --project-dir "$project"
+      --remote "$remote_name"
+    )
+    if [ "$lease" = "1" ]; then
+      land_args+=(--lease --lease-ttl "$lease_ttl")
+    fi
+    rc=0
+    "$coord_integrate_cmd" "${land_args[@]}" "$item" || rc=$?
+    if [ "$rc" = "0" ]; then
+      note "lane $item: landed on $base"
+      return 0
+    fi
+    if [ "$rc" != "3" ]; then
+      note "lane $item: land failed with status $rc"
+      return 1
+    fi
+    note "lane $item: base moved and the re-prepare changed the diff; re-running the gate"
+  done
+}
+
+# Drive one item from its current state to integration (or a bounded failure).
+drive_lane() {
+  local item="$1"
+  local lane_out lane_project lane_coord lane_branch lane_base
+  local status reviewed verified integration_required integration_landed
+
+  lane_out="$("$coord_lane_cmd" --coord-dir "$coord_dir" "$item")" \
+    || { note "lane $item: cannot create or reuse the lane"; return 1; }
+  lane_project="$(printf '%s\n' "$lane_out" | sed -n 's/^project_root=//p' | head -n 1)"
+  lane_coord="$(printf '%s\n' "$lane_out" | sed -n 's/^coord_dir=//p' | head -n 1)"
+  lane_branch="$(printf '%s\n' "$lane_out" | sed -n 's/^branch=//p' | head -n 1)"
+  lane_base="$(printf '%s\n' "$lane_out" | sed -n 's/^base=//p' | head -n 1)"
+  [ -n "$lane_project" ] && [ -n "$lane_coord" ] && [ -n "$lane_branch" ] \
+    || { note "lane $item: incomplete lane metadata"; return 1; }
+  [ -n "$lane_base" ] || lane_base="main"
+
+  status="$(item_field "$lane_coord" "$item" status | tr '[:upper:]' '[:lower:]')" \
+    || { note "lane $item: item disappeared from the lane coordination clone"; return 1; }
+
+  local run_impl=0
+  case "$status" in
+    open|claimed)
+      run_impl=1
+      ;;
+    done)
+      integration_required=0
+      integration_landed=0
+      item_flag "$lane_coord" "$item" integration_required && integration_required=1
+      item_flag "$lane_coord" "$item" integration_landed && integration_landed=1
+      if [ "$integration_required" = "0" ]; then
+        note "lane $item: done item does not require integration; nothing to do"
+        return 0
+      fi
+      if [ "$integration_landed" = "1" ]; then
+        note "lane $item: integration already landed; nothing to do"
+        return 0
+      fi
+      reviewed=0
+      verified=0
+      item_flag "$lane_coord" "$item" reviewed && reviewed=1
+      item_flag "$lane_coord" "$item" verified && verified=1
+      if [ "$reviewed" = "0" ] || [ "$verified" = "0" ]; then
+        run_impl=1
+      fi
+      ;;
+    *)
+      note "lane $item: status $status has no lane work"
+      return 0
+      ;;
+  esac
+
+  if [ "$run_impl" = "1" ]; then
+    note "lane $item: running the implementation role loop"
+    run_worker implementation "$item" "$lane_project" "$lane_coord" "$lane_branch" "$lane_base" \
+      || { note "lane $item: implementation role loop failed"; return 1; }
+  fi
+
+  status="$(item_field "$lane_coord" "$item" status | tr '[:upper:]' '[:lower:]')" || return 1
+  [ "$status" = "done" ] || { note "lane $item: implementation gate did not reach done"; return 1; }
+  integration_required=0
+  integration_landed=0
+  reviewed=0
+  verified=0
+  item_flag "$lane_coord" "$item" integration_required && integration_required=1
+  item_flag "$lane_coord" "$item" integration_landed && integration_landed=1
+  item_flag "$lane_coord" "$item" reviewed && reviewed=1
+  item_flag "$lane_coord" "$item" verified && verified=1
+
+  if [ "$integration_required" = "0" ] || [ "$integration_landed" = "1" ]; then
+    note "lane $item: no integration phase required"
+    return 0
+  fi
+  if [ "$reviewed" = "0" ] || [ "$verified" = "0" ]; then
+    note "lane $item: implementation gate incomplete; deferring integration"
+    return 1
+  fi
+  if [ "$no_integration" = "1" ]; then
+    note "lane $item: integration disabled; stopping after the implementation gate"
+    return 0
+  fi
+  if integrate_item "$item" "$lane_project" "$lane_coord" "$lane_branch" "$lane_base"; then
+    if [ "$close_after_land" = "1" ]; then
+      "$coord_close_cmd" \
+        --coord-dir "$lane_coord" \
+        --agent-id "$agent_id" \
+        --role tester \
+        --result "Orchestrator closed $item after the integration land." \
+        "$item" >/dev/null \
+        || { note "lane $item: landed but final close failed"; return 1; }
+      note "lane $item: closed"
+    fi
+    return 0
+  fi
+  return 1
+}
+
+lane_log_dir="$(mktemp -d "${TMPDIR:-/tmp}/pi-en-serial-orchestrate.XXXXXX")"
+cleanup_lane_logs() {
+  rm -rf "$lane_log_dir"
+}
+trap 'cleanup_lane_logs; release_lock' EXIT INT TERM
+
+reap_workers() {
+  local i pid item remaining_pids=() remaining_items=()
+  for i in "${!dispatch_pids[@]}"; do
+    pid="${dispatch_pids[$i]}"
+    item="${dispatch_items[$i]}"
+    if kill -0 "$pid" 2>/dev/null; then
+      remaining_pids+=("$pid")
+      remaining_items+=("$item")
+    else
+      wait "$pid" 2>/dev/null || true
+    fi
+  done
+  dispatch_pids=()
+  dispatch_items=()
+  if [ "${#remaining_pids[@]}" -gt 0 ]; then
+    dispatch_pids=("${remaining_pids[@]}")
+    dispatch_items=("${remaining_items[@]}")
+  fi
+}
+
+start_lane() {
+  local item="$1"
+  local log_file="$lane_log_dir/lane-${item}.log"
+  local pid
+  note "lane $item: starting (log $log_file)"
+  handled_items+=("$item")
+  (
+    drive_lane "$item" >"$log_file" 2>&1
+  ) &
+  pid="$!"
+  dispatch_pids+=("$pid")
+  dispatch_items+=("$item")
+}
+
+if [ "$dry_run" = "1" ]; then
+  printf 'workspace_mode=%s\n' "$mode"
+  printf 'repo_id=%s\n' "$repo_id"
+  printf 'orchestrate_lanes=%s\n' "$lanes"
+  if explicit_issue_mode; then
+    for item in "${requested_issue_ids[@]}"; do
+      printf 'selected item=%s\n' "$item"
+    done
+  else
+    while IFS= read -r file; do
+      [ -n "$file" ] || continue
+      candidate_needs_lane "$file" || continue
+      printf 'selected item=%s\n' "$(item_id_for_path "$file")"
+    done < <(discover_candidate_paths)
+  fi
+  exit 0
+fi
+
+jobs_run=0
+idle_polls=0
+
+if [ -n "${max_jobs:-}" ] && [ "$max_jobs" = "0" ]; then
+  note "max job limit is 0; exiting"
+  exit 0
+fi
+
+while :; do
+  if [ -n "${max_jobs:-}" ] && [ "$jobs_run" -ge "$max_jobs" ]; then
+    note "max job limit reached ($jobs_run); exiting"
+    exit 0
+  fi
+
+  "$coord_pull_cmd" --coord-dir "$coord_dir" >&2 || die "failed to pull the coordination checkout"
+
+  # Start lanes while capacity remains and the job budget allows.
+  while [ "${#dispatch_pids[@]}" -lt "$lanes" ] \
+    && { [ -z "${max_jobs:-}" ] || [ $((jobs_run + ${#dispatch_pids[@]})) -lt "$max_jobs" ]; }; do
+    item="$(next_candidate)" || break
+    start_lane "$item"
+  done
+
+  if [ "${#dispatch_pids[@]}" -eq 0 ]; then
+    if explicit_issue_mode; then
+      note "requested issue batch has no eligible lane work; exiting"
+      exit 0
+    fi
+    idle_polls=$((idle_polls + 1))
+    if [ -n "${max_idle_polls:-}" ] && [ "$idle_polls" -ge "$max_idle_polls" ]; then
+      note "idle poll limit reached ($idle_polls); exiting"
+      exit 0
+    fi
+    note "no eligible lane work; sleeping ${sleep_seconds}s before polling again"
+    sleep "$sleep_seconds"
+    continue
+  fi
+
+  before="${#dispatch_pids[@]}"
+  wait -n 2>/dev/null || true
+  reap_workers
+  after="${#dispatch_pids[@]}"
+  jobs_run=$((jobs_run + before - after))
+  idle_polls=0
+done

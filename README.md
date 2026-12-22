@@ -111,7 +111,7 @@ checkout's `pien` for Claude Code; installer packaging is separate.
 | Agent launch | Existing Pi runtime | Direct host Codex | Direct host Claude Code |
 | `--runtime`, `--flake`, `--devshell` | Supported | Not supported | Not supported |
 | `shell`, `sandbox`, `raw`, `--raw` | Supported | Not supported | Not supported |
-| `roles serial` | Supported | Not supported | Not supported |
+| `roles serial`, `roles orchestrate` | Supported | Not supported | Not supported |
 
 Unavailable capabilities exit with status 2 before launching a worker or
 changing coordination state. Unknown agents also exit with status 2; missing
@@ -1162,8 +1162,8 @@ changes in the consuming project.
 `pien` is the canonical user-facing command namespace. Lower-level/debug
 entrypoints use `pi-en-*` names: `pi-en`, `pi-en-shell`, `pi-en-bwrap`,
 `pi-en-bootstrap-coordination`, `pi-en-coord-*`, `pi-en-serial-roles`,
-`pi-en-install-non-nix`, `pi-en-update`, and `pi-en-uninstall`. The old
-non-prefixed names
+`pi-en-serial-orchestrate`, `pi-en-install-non-nix`, `pi-en-update`, and
+`pi-en-uninstall`. The old non-prefixed names
 are intentionally not compatibility entrypoints. Operational state paths such
 as `.pi-en/` and environment variables such as `PI_EN_RUNTIME` and
 `PI_EN_COORD_DIR` keep their existing names.
@@ -1224,7 +1224,7 @@ installation, or start a new Pi sandbox:
 | `pien install ...` | Install from the outer terminal, for example `pien install --prefix ~/.local`. |
 | `pien update ...` | Update from the outer terminal or mkPiShell devshell with context-specific `pien update ...`; inside Pi's Bubblewrap sandbox it remains blocked. |
 | `pien uninstall ...` | Uninstall from the outer terminal with `pien uninstall ...`. |
-| `pien roles serial ...` | Run serial orchestration from the outer terminal; `pien roles serial --help` is allowed inside Pi for guidance. |
+| `pien roles serial ...`, `pien roles orchestrate ...` | Run serial or lane orchestration from the outer terminal; the matching `--help` is allowed inside Pi for guidance. |
 | `pien web ...` | Serve the read-only coordination browser from the outer terminal with `pien web ...`; `pien help web` is allowed inside Pi. |
 
 Inside Pi, use the sandbox-safe subset for discovery, diagnostics, recipes, and
@@ -1275,6 +1275,7 @@ humans and agents see consistent operational advice.
 | `pien coord requirements generate [...]` | `pi-en-coord-generate-requirements [...]` |
 | `pien coord requirements coverage [...]` | `pi-en-coord-generate-requirements-coverage [...]` |
 | `pien roles serial [options]` | `pi-en-serial-roles [options]` |
+| `pien roles orchestrate [options]` | `pi-en-serial-orchestrate [options]` |
 | `pien install [options]` | `pi-en-install-non-nix [options]` |
 | `pien update [options]` | context-specific `pi-en-update [options]`: inside `mkPiShell`, only `--url`, `--ref`, and help for the consuming flake input; outside Nix shells, the non-Nix installed-prefix updater or direct-checkout fallback with explicit non-Nix source options |
 | `pien uninstall [options]` | `pi-en-uninstall [options]` |
@@ -2227,6 +2228,9 @@ pien coord lint      lint item IDs, status, and item-matched tests
 pien coord rules upgrade --preview
                       preview/apply bundled rule template updates
 pien roles serial    serially run one developer/reviewer/tester Pi job at a time
+pien roles orchestrate
+                      drive parallel issue lanes through implementation and
+                      integration (direct mode delegates to roles serial)
 ```
 
 Items are YAML files with chronological `events` and linked Markdown messages.
@@ -2299,6 +2303,20 @@ runs the unchanged per-issue serial role loop inside the lane. Pass
 clone, for example when the lane lives on another machine; worktrees remain the
 default. `pien coord lane policy` reports the resolved policy, and the default
 `direct` mode keeps existing behavior unchanged.
+
+`pien roles orchestrate` drives the implementation and integration phases for
+several lanes at once. It runs the per-issue serial role loop in each lane
+(`--lanes N`, one worker per lane, roles still serial within a lane), then
+prepares the candidate on the current integration base. When the prepared tree
+changed it runs the integration gate (review and verification on the prepared
+candidate), and finally lands the candidate with the same compare-and-swap push
+as `pien coord integrate --land`; an optional coordination-scoped landing lease
+(`--lease`) is held only around the land. A failed integration gate reopens the
+issue through the reviewer/tester failure path with the base unmoved. The
+command supports the same bounded-exit and logging options as
+`pien roles serial` (for example `--once`, `--max-jobs`, `--max-idle-polls`,
+`--sleep`, `--dry-run`); under `workspace_mode: direct` it delegates to
+`pi-en-serial-roles` so the direct loop is unchanged.
 
 If a missing prerequisite prevents verification, record it and the evidence:
 
