@@ -205,7 +205,9 @@ prepare_item "$changed_id" "$(git rev-parse main)"
 
 advance_main "dup.txt" "shared"
 
-land_item "$changed_id" >/dev/null
+changed_land_rc=0
+land_item "$changed_id" >/dev/null 2>&1 || changed_land_rc=$?
+test_eq "3" "$changed_land_rc" "changed re-prepare signals the gate must re-run"
 test_grep '^integration_landed: false$' "$(item_path_for "$changed_id")"
 test_grep '^integration_carried: false$' "$(item_path_for "$changed_id")"
 test_grep '^reviewed: false$' "$(item_path_for "$changed_id")"
@@ -263,6 +265,73 @@ EOF_LEASE
 land_item --lease "$lease_id" >/dev/null
 test_grep '^integration_landed: true$' "$(item_path_for "$lease_id")"
 [ ! -e "$lease_file" ] || test_fail "landing lease was not released after the land"
+
+# ---------------------------------------------------------------------------
+# A real two-writer landing-lease acquire race. Both clones publish their own
+# lease commit against the same base; only one push wins. The loser must
+# recover from the add/add conflict on the lease file instead of leaving a
+# stopped rebase that wedges every later pull.
+# ---------------------------------------------------------------------------
+lease_race_origin="$tmp/lease-race-origin.git"
+lease_race_seed="$tmp/lease-race-seed"
+lease_race_a="$tmp/lease-race-a"
+lease_race_b="$tmp/lease-race-b"
+git init -q --bare "$lease_race_origin"
+git init -q "$lease_race_seed"
+git -C "$lease_race_seed" symbolic-ref HEAD refs/heads/main
+git -C "$lease_race_seed" config user.name "Coordination Test"
+git -C "$lease_race_seed" config user.email "coordination-test@example.invalid"
+printf 'seed\n' >"$lease_race_seed/seed.txt"
+git -C "$lease_race_seed" add seed.txt
+git -C "$lease_race_seed" commit -q -m "Lease race seed"
+git -C "$lease_race_seed" remote add origin "$lease_race_origin"
+git -C "$lease_race_seed" push -q -u origin main
+git --git-dir="$lease_race_origin" symbolic-ref HEAD refs/heads/main
+git clone -q "$lease_race_origin" "$lease_race_a"
+git clone -q "$lease_race_origin" "$lease_race_b"
+for clone in "$lease_race_a" "$lease_race_b"; do
+  git -C "$clone" config user.name "Coordination Test"
+  git -C "$clone" config user.email "coordination-test@example.invalid"
+done
+
+# Both writers prepare a lease commit on the same base, as if they raced.
+race_now="$(date -u +%s)"
+for pair in "$lease_race_a=agent-a" "$lease_race_b=agent-b"; do
+  clone="${pair%%=*}"
+  who="${pair##*=}"
+  cat >"$clone/.pi-en-landing-lease" <<EOF_LEASE
+holder=$who
+acquired=$race_now
+expires=$((race_now + 300))
+EOF_LEASE
+  git -C "$clone" add .pi-en-landing-lease
+  git -C "$clone" commit -q -m "Acquire landing lease"
+done
+# agent-a wins the coordination push; agent-b holds a losing local commit.
+git -C "$lease_race_a" push -q origin main
+
+lease_race_rc=0
+( . "$PI_EN_COORD_LIB"; coord_land_lease_acquire "$lease_race_b" agent-b 300 ) \
+  >/dev/null 2>&1 || lease_race_rc=$?
+test_eq "1" "$lease_race_rc" "losing lease writer observes the winner"
+[ ! -d "$lease_race_b/.git/rebase-merge" ] \
+  || test_fail "lease contention left a stopped rebase-merge"
+[ ! -d "$lease_race_b/.git/rebase-apply" ] \
+  || test_fail "lease contention left a stopped rebase-apply"
+test_eq "" "$(git -C "$lease_race_b" status --porcelain)" \
+  "lease contention left a clean checkout"
+git -C "$lease_race_b" pull -q --rebase \
+  || test_fail "lease contention wedged the coordination checkout"
+test_eq "agent-a" "$(sed -n 's/^holder=//p' "$lease_race_b/.pi-en-landing-lease")" \
+  "losing lease writer read the winner's lease"
+
+# The winner releases the lease so the shared checkout is clean again.
+( . "$PI_EN_COORD_LIB"; coord_land_lease_release "$lease_race_a" agent-a ) \
+  >/dev/null 2>&1 || true
+git -C "$lease_race_b" pull -q --rebase >/dev/null 2>&1 \
+  || test_fail "coordination checkout unusable after lease release"
+test_eq "" "$(git -C "$lease_race_b" ls-files .pi-en-landing-lease)" \
+  "winner released the landing lease"
 
 # ---------------------------------------------------------------------------
 # Completion metric enforcement and close for the real-land items.

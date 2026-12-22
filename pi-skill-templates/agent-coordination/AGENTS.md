@@ -244,11 +244,12 @@ verification.
   with a compare-and-swap push. The land fetches the base, re-prepares the
   candidate when the base moved, and records the actual `integration_landed:
   true` commit. When the re-prepare changes the candidate diff it resets
-  `reviewed`/`verified` and stops so the integration gate runs again; a
-  `--landed-commit` value records a caller-supplied land without performing it
-  (legacy callers). Pass `--lease` to hold an optional coordination-scoped
-  landing lease around the land only; the atomic push remains the correctness
-  primitive. Close is blocked until the land is recorded.
+  `reviewed`/`verified` and exits with status 3 so the integration gate runs
+  again; a `--landed-commit` value records a caller-supplied land without
+  performing it (legacy callers). Pass `--lease` to hold an optional
+  coordination-scoped landing lease around the land only; the atomic push
+  remains the correctness primitive, and unresolvable lease contention falls
+  back to the CAS land. Close is blocked until the land is recorded.
 - Close: after `status: done`, `reviewed: true`, and `verified: true` (and, in
   lane mode, `integration_landed: true`), use
   `git mv` into `closed/`, set `status: closed`, set

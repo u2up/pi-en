@@ -2274,12 +2274,15 @@ tree and resetting them for the integration gate otherwise. After the gate
 passes, `pien coord integrate --land ITEM --project-dir DIR --remote NAME`
 advances the base with a real compare-and-swap push: it fetches the base,
 re-prepares the candidate when the base moved, carries the gate when the
-rebased patch is unchanged, resets it and stops otherwise, and records the
-commit the base actually advanced to as `integration_landed_commit`. Passing
-`--landed-commit` records a caller-supplied land without performing it for
-legacy callers. `--lease` holds an optional coordination-scoped landing lease
-around the land only; the atomic push remains the correctness primitive and the
-lease expires on its own. Close is
+rebased patch is unchanged, and records the commit the base actually advanced
+to as `integration_landed_commit`. When the re-prepare changes the candidate
+diff the command resets the gate and exits with status 3 without landing.
+Passing `--landed-commit` records a caller-supplied land without performing it
+for legacy callers. `--lease` holds an optional coordination-scoped landing
+lease around the land only; the atomic push remains the correctness primitive
+and the lease expires on its own. Lease contention that cannot be resolved
+cleanly falls back to the CAS land instead of wedging the coordination
+checkout. Close is
 blocked until the land is recorded. Direct-mode items carry no integration
 fields and keep the existing close behavior.
 

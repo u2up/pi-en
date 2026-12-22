@@ -1840,10 +1840,35 @@ coord_land_lease_holder() {
   printf '%s\n' "$holder"
 }
 
+# Recover COORD_DIR from a coordination lease race. A pull/rebase stops on an
+# add/add conflict when two clones publish the lease file at the same time;
+# leaving that rebase in place wedges every later pull. Abort the rebase and
+# reset the checkout to its upstream so the losing local lease commit is
+# dropped. Returns 0 when the checkout could be resynced and 1 otherwise.
+coord_land_lease_recover() {
+  local coord_dir git_dir upstream_ref
+  coord_dir="$1"
+  git_dir="$(git -C "$coord_dir" rev-parse --absolute-git-dir 2>/dev/null || true)"
+  if [ -n "$git_dir" ] \
+    && { [ -d "$git_dir/rebase-merge" ] || [ -d "$git_dir/rebase-apply" ]; }; then
+    ( cd "$coord_dir" && git rebase --abort ) >/dev/null 2>&1 || true
+  fi
+  upstream_ref="$(git -C "$coord_dir" rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>/dev/null || true)"
+  if [ -z "$upstream_ref" ]; then
+    return 1
+  fi
+  ( cd "$coord_dir" && git reset --hard "$upstream_ref" ) >/dev/null 2>&1 || true
+  return 0
+}
+
 # Acquire the coordination-scoped landing lease for HOLDER. The lease is
 # published with the same push/rebase compare-and-swap used for the rest of
-# coordination state, so separate clones serialize the land. Returns 0 when
-# the lease is held by HOLDER and 1 when another unexpired holder owns it.
+# coordination state, so separate clones serialize the land. Returns:
+#   0  the lease is held by HOLDER
+#   1  another unexpired holder owns the lease
+#   2  transient contention; the checkout was recovered but the lease could
+#      not be confirmed, so the caller may fall back to the CAS land and
+#      retry later
 coord_land_lease_acquire() {
   local coord_dir holder ttl file attempt now expires current
   coord_dir="$1"
@@ -1855,7 +1880,14 @@ coord_land_lease_acquire() {
   file="$(coord_land_lease_file "$coord_dir")"
 
   for attempt in 1 2 3; do
-    ( cd "$coord_dir" && coord_pull_rebase ) >/dev/null 2>&1 || true
+    if ! ( cd "$coord_dir" && coord_pull_rebase ) >/dev/null 2>&1; then
+      if coord_land_lease_recover "$coord_dir"; then
+        coord_note "landing lease acquire recovered a stopped coordination rebase; retrying"
+        continue
+      fi
+      coord_note "landing lease acquire could not sync the coordination clone"
+      return 2
+    fi
     current="$(coord_land_lease_holder "$file" 2>/dev/null || true)"
     if [ -n "$current" ] && [ "$current" != "$holder" ]; then
       return 1
@@ -1874,9 +1906,10 @@ coord_land_lease_acquire() {
     if ( cd "$coord_dir" && git push ) >/dev/null 2>&1; then
       return 0
     fi
+    coord_land_lease_recover "$coord_dir" || true
     coord_note "landing lease acquire push lost a race; retrying"
   done
-  return 1
+  return 2
 }
 
 # Release HOLDER's landing lease. Best effort: a lease left behind expires on
@@ -1888,7 +1921,13 @@ coord_land_lease_release() {
   file="$(coord_land_lease_file "$coord_dir")"
 
   for attempt in 1 2 3; do
-    ( cd "$coord_dir" && coord_pull_rebase ) >/dev/null 2>&1 || true
+    if ! ( cd "$coord_dir" && coord_pull_rebase ) >/dev/null 2>&1; then
+      if coord_land_lease_recover "$coord_dir"; then
+        coord_note "landing lease release recovered a stopped coordination rebase; retrying"
+        continue
+      fi
+      return 0
+    fi
     [ -f "$file" ] || return 0
     current="$(sed -n 's/^holder=//p' "$file" | head -n 1)"
     if [ -n "$current" ] && [ "$current" != "$holder" ]; then
@@ -1902,6 +1941,7 @@ coord_land_lease_release() {
     if ( cd "$coord_dir" && git push ) >/dev/null 2>&1; then
       return 0
     fi
+    coord_land_lease_recover "$coord_dir" || true
     coord_note "landing lease release push lost a race; retrying"
   done
   return 0

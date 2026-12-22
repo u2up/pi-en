@@ -62,9 +62,11 @@ bypass repo-scope protection.
 A real land (--land without --landed-commit) fetches the integration base from
 --remote, re-prepares the candidate when the base moved, and then advances the
 base with a compare-and-swap push. When the re-prepare changes the candidate
-diff the command resets the gate and exits without landing; run review and
-verification again and retry. The landing lease is an optimization only; the
-atomic push remains the correctness primitive and expires on its own.
+diff the command resets the gate and exits with status 3 without landing; run
+review and verification again and retry. The landing lease is an optimization
+only; the atomic push remains the correctness primitive and expires on its own.
+Lease contention that cannot be resolved cleanly is reported and the command
+falls back to the CAS land instead of wedging the coordination checkout.
 USAGE
 }
 
@@ -262,7 +264,7 @@ validate_commit() {
 # A non-zero status other than 2 is fatal.
 real_land() {
   local current_base recorded_base upstream old_patch_id new_prepared new_tree new_patch_id
-  local carried push_ok lease_acquired attempt max_attempts
+  local carried push_ok lease_acquired lease_rc attempt max_attempts
 
   recorded_base="$(coord_item_value "$item_path" integration_base_commit || true)"
   [ -n "$recorded_base" ] || coord_die "cannot land without a prepared integration base commit: $item_id"
@@ -303,10 +305,12 @@ real_land() {
       if [ -n "$old_patch_id" ] && [ "$old_patch_id" = "$new_patch_id" ]; then
         carried=true
       fi
-      "$self_path" --coord-dir "$coord_dir" --agent-id "$agent_id" --role "$role" \
+      if ! "$self_path" --coord-dir "$coord_dir" --agent-id "$agent_id" --role "$role" \
         --repo-id "$repo_id_opt" --no-pull --base "$base" \
         --base-commit "$current_base" --prepared-commit "$new_prepared" \
-        --prepared-tree "$new_tree" --carried "$carried" "$item_path" >/dev/null
+        --prepared-tree "$new_tree" --carried "$carried" "$item_path" >/dev/null; then
+        coord_die "failed to record the re-prepared candidate for $item_id"
+      fi
       prepared_commit="$new_prepared"
       recorded_base="$current_base"
       if [ "$carried" != "true" ]; then
@@ -321,7 +325,11 @@ real_land() {
       if coord_land_lease_acquire "$coord_dir" "$agent_id" "$lease_ttl"; then
         lease_acquired=1
       else
-        coord_die "landing lease is held by another agent: $item_id"
+        lease_rc=$?
+        if [ "$lease_rc" = "1" ]; then
+          coord_die "landing lease is held by another agent: $item_id"
+        fi
+        coord_note "landing lease contention for $item_id; falling back to the CAS land"
       fi
     fi
 
@@ -373,7 +381,9 @@ if [ "$land" = "1" ]; then
     real_land || land_rc=$?
     land_rc="${land_rc:-0}"
     if [ "$land_rc" = "2" ]; then
-      exit 0
+      # Distinct status: the candidate was re-prepared with a changed diff and
+      # the integration gate must run again before a land can be attempted.
+      exit 3
     fi
     if [ "$land_rc" != "0" ]; then
       exit "$land_rc"
