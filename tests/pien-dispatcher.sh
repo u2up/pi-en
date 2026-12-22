@@ -40,7 +40,7 @@ make_stub_at "$tmp_dir/support/pi-en-update" pi-en-update-bundled
 
 for name in \
   nix pi-en pi-en-codex pi-en-shell pi-en-bwrap pi-en-behavior pi-en-bootstrap-coordination \
-  pi-en-coord-init pi-en-coord-clone pi-en-coord-status pi-en-coord-list \
+  pi-en-coord-init pi-en-coord-clone pi-en-coord-lane pi-en-coord-status pi-en-coord-list \
   pi-en-coord-cat pi-en-coord-new pi-en-coord-claim pi-en-coord-done \
   pi-en-coord-review pi-en-coord-verify pi-en-coord-close pi-en-coord-pull \
   pi-en-coord-push pi-en-coord-lint pi-en-coord-repo \
@@ -98,6 +98,7 @@ run_case $'cmd=pi-en-behavior\narg=lint\narg=--project-root\narg=/tmp/project' b
 run_case $'cmd=pi-en-bootstrap-coordination\narg=--help' coord bootstrap --help
 run_case $'cmd=pi-en-coord-status\narg=--repo-id\narg=pi-en' coord status --repo-id pi-en
 run_case $'cmd=pi-en-coord-cat\narg=ITEM-1' coord show ITEM-1
+run_case $'cmd=pi-en-coord-lane\narg=policy' coord lane policy
 run_case $'cmd=pi-en-coord-upgrade-rules\narg=--check' coord rules upgrade --check
 run_case $'cmd=pi-en-coord-generate-requirements\narg=--repo-id\narg=pi-en' coord requirements generate --repo-id pi-en
 run_case $'cmd=pi-en-coord-generate-requirements-coverage' coord requirements coverage
@@ -272,6 +273,7 @@ assert_no_completion() {
   esac
 }
 assert_completion coord c
+assert_completion lane coord l
 assert_completion rules coord r
 assert_completion upgrade coord rules u
 assert_completion generate coord requirements g

@@ -1256,6 +1256,7 @@ humans and agents see consistent operational advice.
 | `pien coord bootstrap [options]` | `pi-en-bootstrap-coordination [options]` |
 | `pien coord init [options]` | `pi-en-coord-init [options]` |
 | `pien coord clone [options] [remote]` | `pi-en-coord-clone [options] [remote]` |
+| `pien coord lane [options] ITEM` | `pi-en-coord-lane [options] ITEM` |
 | `pien coord status [options]` | `pi-en-coord-status [options]` |
 | `pien coord list [options] TYPE [STATUS]` | `pi-en-coord-list [options] TYPE [STATUS]` |
 | `pien coord show [options] ITEM` | `pi-en-coord-cat [options] ITEM` |
@@ -2273,6 +2274,20 @@ tree and resetting them for the integration gate otherwise. After the gate
 passes, `pien coord integrate --land ITEM` records the land, and close is
 blocked until the land is recorded. Direct-mode items carry no integration
 fields and keep the existing close behavior.
+
+Projects that want parallel role work can opt into workspace lanes with
+`workspace_mode: issue-branch` in `.pi-en-coordination.yaml` or the repo
+manifest. `pien coord lane ITEM` then creates or reuses an `issue/<item-id>`
+branch from the integration base and a project worktree under
+`.pi-en/lanes/<item-id>/project`, with a per-lane coordination working clone at
+`<lane>/project/.pi-en/coordination`. Re-running the command reuses the lane
+without rewriting the branch. `pien coord lane env ITEM` prints the lane
+project and `PI_EN_COORD_DIR` exports, and `pien coord lane run ITEM -- ARGS`
+runs the unchanged per-issue serial role loop inside the lane. Pass
+`--kind clone` (or set `workspace_lane_kind: clone`) to use a separate project
+clone, for example when the lane lives on another machine; worktrees remain the
+default. `pien coord lane policy` reports the resolved policy, and the default
+`direct` mode keeps existing behavior unchanged.
 
 If a missing prerequisite prevents verification, record it and the evidence:
 

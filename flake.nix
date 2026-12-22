@@ -195,6 +195,7 @@
         "pi-en-bootstrap-coordination"
         "pi-en-coord-init"
         "pi-en-coord-clone"
+        "pi-en-coord-lane"
         "pi-en-coord-status"
         "pi-en-coord-list"
         "pi-en-coord-cat"

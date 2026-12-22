@@ -1,0 +1,388 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [ -n "${PI_EN_COORD_LIB:-}" ]; then
+  # shellcheck source=/dev/null
+  . "$PI_EN_COORD_LIB"
+else
+  script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+  # shellcheck source=pi-en-coord-lib.sh
+  . "$script_dir/pi-en-coord-lib.sh"
+fi
+
+usage() {
+  cat <<'USAGE'
+pi-en-coord-lane - create or reuse an issue-branch workspace lane
+
+Usage:
+  pi-en-coord-lane [options] ITEM
+  pi-en-coord-lane env [options] ITEM
+  pi-en-coord-lane run [options] ITEM [-- SERIAL_ROLE_ARGS...]
+  pi-en-coord-lane policy [options]
+
+A lane is an isolated issue workspace: an `issue/<item-id>` branch based on the
+integration base, a project checkout (worktree by default), and a per-lane
+coordination working clone. Re-running the command reuses an existing lane
+without rewriting the branch or replacing its working trees.
+
+Options:
+  --project-root DIR   Source project checkout; default: Git root or $PWD
+  --coord-dir DIR      Source coordination clone; default: PI_EN_COORD_DIR or
+                       PROJECT/.pi-en/coordination
+  --lanes-dir DIR      Lane parent; default: PROJECT/.pi-en/lanes
+  --base BRANCH        Integration base; default: item integration_base,
+                       PI_EN_COORD_INTEGRATION_BASE, or main
+  --branch BRANCH      Issue branch; default: issue/<ITEM>
+  --kind KIND          Lane workspace kind: worktree or clone; default:
+                       workspace_lane_kind policy, then worktree
+  --coord-remote URL   Remote for the lane coordination clone; default: the
+                       source coordination clone origin
+  --project-remote URL Remote for clone lanes; default: the source project
+                       origin, then the source project path
+  --force              Create the lane even when workspace_mode is direct
+  -h, --help           Show this help
+
+Policy:
+  workspace_mode: direct | issue-branch (default direct) is read from
+  PI_EN_COORD_WORKSPACE_MODE, .pi-en-coordination.yaml, or the repo manifest in
+  the coordination clone. `policy` prints the resolved policy without requiring
+  a lane. Lane creation refuses to run under direct mode unless forced.
+
+Commands:
+  env    Print `export` lines for the lane project root and PI_EN_COORD_DIR.
+  run    Create or reuse the lane, then run `pi-en-serial-roles --issue ITEM`
+         inside it; arguments after `--` are passed through.
+USAGE
+}
+
+verb=""
+item_query=""
+serial_args=()
+
+is_lane_verb() {
+  case "$1" in
+    create|env|run|policy) return 0 ;;
+  esac
+  return 1
+}
+
+project_root_opt=""
+coord_dir_opt=""
+lanes_dir_opt=""
+base_opt=""
+branch_opt=""
+kind_opt=""
+coord_remote_opt=""
+project_remote_opt=""
+force=0
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --project-root)
+      [ "$#" -ge 2 ] || coord_die "--project-root requires a value"
+      project_root_opt="$2"
+      shift 2
+      ;;
+    --coord-dir)
+      [ "$#" -ge 2 ] || coord_die "--coord-dir requires a value"
+      coord_dir_opt="$2"
+      shift 2
+      ;;
+    --lanes-dir)
+      [ "$#" -ge 2 ] || coord_die "--lanes-dir requires a value"
+      lanes_dir_opt="$2"
+      shift 2
+      ;;
+    --base)
+      [ "$#" -ge 2 ] || coord_die "--base requires a value"
+      base_opt="$2"
+      shift 2
+      ;;
+    --branch)
+      [ "$#" -ge 2 ] || coord_die "--branch requires a value"
+      branch_opt="$2"
+      shift 2
+      ;;
+    --kind)
+      [ "$#" -ge 2 ] || coord_die "--kind requires a value"
+      kind_opt="$2"
+      shift 2
+      ;;
+    --coord-remote)
+      [ "$#" -ge 2 ] || coord_die "--coord-remote requires a value"
+      coord_remote_opt="$2"
+      shift 2
+      ;;
+    --project-remote)
+      [ "$#" -ge 2 ] || coord_die "--project-remote requires a value"
+      project_remote_opt="$2"
+      shift 2
+      ;;
+    --force)
+      force=1
+      shift
+      ;;
+    --)
+      shift
+      [ "$verb" = "run" ] || coord_die "-- is only valid with the run command"
+      serial_args=("$@")
+      break
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    -*)
+      coord_die "unknown option: $1"
+      ;;
+    *)
+      if [ -z "$verb" ] && is_lane_verb "$1"; then
+        verb="$1"
+        shift
+        continue
+      fi
+      [ -z "$item_query" ] || coord_die "unexpected extra argument: $1"
+      item_query="$1"
+      shift
+      ;;
+  esac
+done
+
+[ -n "$verb" ] || verb="create"
+
+resolve_project_root() {
+  local root
+  if [ -n "$project_root_opt" ]; then
+    root="$(coord_abs "$project_root_opt")"
+  else
+    root="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+    [ -n "$root" ] || root="$(pwd -P)"
+    root="$(coord_abs "$root")"
+  fi
+  [ -d "$root" ] || coord_die "project root does not exist: $root"
+  printf '%s\n' "$root"
+}
+
+resolve_coord_dir() {
+  local project_root candidate expected
+  project_root="$1"
+  if [ -n "$coord_dir_opt" ]; then
+    candidate="$coord_dir_opt"
+  elif [ -n "${PI_EN_COORD_DIR:-}" ]; then
+    candidate="$PI_EN_COORD_DIR"
+  else
+    candidate=".pi-en/coordination"
+  fi
+  case "$candidate" in
+    /*) candidate="$(coord_abs_lexical "$candidate")" ;;
+    *) candidate="$(coord_abs_lexical "$project_root/$candidate")" ;;
+  esac
+  expected="$(coord_abs_lexical "$project_root/.pi-en/coordination")"
+  [ "$candidate" = "$expected" ] \
+    || coord_die "coordination working clone dir must use the project-local coordination checkout: $expected"
+  [ "$(coord_abs "$candidate")" = "$candidate" ] \
+    || coord_die "coordination working clone dir must be a real project-local coordination checkout, not a symlink: $expected"
+  [ -d "$candidate/.git" ] || coord_die "not a coordination Git clone: $candidate"
+  printf '%s\n' "$candidate"
+}
+
+project_root="$(resolve_project_root)" || exit 1
+coord_dir="$(resolve_coord_dir "$project_root")" || exit 1
+mode="$(coord_workspace_mode "$project_root" "$coord_dir")" || exit 1
+kind="$(coord_workspace_lane_kind "$project_root" "$coord_dir")" || exit 1
+
+if [ "$verb" = "policy" ]; then
+  [ -z "$item_query" ] || coord_die "policy does not take an ITEM"
+  printf 'workspace_mode=%s\n' "$mode"
+  printf 'workspace_lane_kind=%s\n' "$kind"
+  exit 0
+fi
+
+[ -n "$item_query" ] || coord_die "ITEM is required"
+git -C "$project_root" rev-parse --is-inside-work-tree >/dev/null 2>&1 \
+  || coord_die "project root is not a Git working tree: $project_root"
+
+if [ -n "$kind_opt" ]; then
+  coord_valid_workspace_lane_kind "$kind_opt" \
+    || coord_die "invalid --kind '$kind_opt'; expected worktree or clone"
+  kind="$kind_opt"
+fi
+
+if [ "$mode" = "direct" ] && [ "$force" != "1" ]; then
+  coord_die "workspace_mode is direct; set workspace_mode: issue-branch in .pi-en-coordination.yaml or the repo manifest, export PI_EN_COORD_WORKSPACE_MODE=issue-branch, or pass --force"
+fi
+
+item_rel="$(cd "$coord_dir" && coord_find_item "$item_query")" || exit 1
+case "$item_rel" in
+  /*) item_file="$item_rel" ;;
+  *) item_file="$coord_dir/$item_rel" ;;
+esac
+[ -f "$item_file" ] || coord_die "item not found: $item_query"
+item_id="$(coord_item_value "$item_file" id || true)"
+if [ -z "$item_id" ]; then
+  item_id="$(basename "$item_file")"
+  item_id="${item_id%.yaml}"
+  item_id="${item_id%.yml}"
+  item_id="${item_id%.md}"
+fi
+[ -n "$item_id" ] || coord_die "could not determine the item id: $item_file"
+
+base="${base_opt:-$(coord_item_value "$item_file" integration_base || true)}"
+[ -n "$base" ] || base="${PI_EN_COORD_INTEGRATION_BASE:-main}"
+[ -n "$base" ] || base="main"
+
+if git -C "$project_root" rev-parse --verify --quiet "refs/heads/$base^{commit}" >/dev/null 2>&1; then
+  base_ref="$base"
+elif git -C "$project_root" rev-parse --verify --quiet "refs/remotes/origin/$base^{commit}" >/dev/null 2>&1; then
+  base_ref="origin/$base"
+elif git -C "$project_root" rev-parse --verify --quiet "$base^{commit}" >/dev/null 2>&1; then
+  base_ref="$base"
+else
+  coord_die "integration base not found in $project_root: $base"
+fi
+
+branch="${branch_opt:-issue/$item_id}"
+[ -n "$branch" ] || coord_die "branch must not be empty"
+
+if [ -n "$lanes_dir_opt" ]; then
+  case "$lanes_dir_opt" in
+    /*) lanes_dir="$(coord_abs "$lanes_dir_opt")" ;;
+    *) lanes_dir="$(coord_abs "$project_root/$lanes_dir_opt")" ;;
+  esac
+else
+  lanes_dir="$project_root/.pi-en/lanes"
+fi
+lane_root="$lanes_dir/$item_id"
+lane_project="$lane_root/project"
+lane_coord="$lane_project/.pi-en/coordination"
+
+absolutize_coord_remote() {
+  local remote
+  remote="$1"
+  case "$remote" in
+    /*|*://*|*@*:*) printf '%s\n' "$remote" ;;
+    *) printf '%s\n' "$(coord_abs "$coord_dir/$remote")" ;;
+  esac
+}
+
+ensure_lane_coord() {
+  local remote
+  if git -C "$lane_coord" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    return 0
+  fi
+  if [ -e "$lane_coord" ]; then
+    coord_die "lane coordination path exists but is not a Git checkout: $lane_coord"
+  fi
+  remote="${coord_remote_opt:-}"
+  if [ -z "$remote" ]; then
+    remote="$(git -C "$coord_dir" remote get-url origin 2>/dev/null || true)"
+  fi
+  [ -n "$remote" ] || remote="${PI_EN_COORD_REMOTE:-}"
+  [ -n "$remote" ] \
+    || coord_die "coordination clone $lane_coord is missing and the source clone has no origin; pass --coord-remote"
+  remote="$(absolutize_coord_remote "$remote")"
+
+  mkdir -p "$(dirname "$lane_coord")"
+  PI_EN_COORD_PROJECT_ROOT="$lane_project" \
+    coord_ensure_operational_root_excluded "$lane_coord"
+  git clone --quiet "$remote" "$lane_coord" \
+    || coord_die "failed to clone the lane coordination working tree: $remote"
+  (
+    cd "$lane_coord"
+    coord_git_config_defaults
+  )
+}
+
+lane_project_branch() {
+  git -C "$lane_project" symbolic-ref --quiet --short HEAD 2>/dev/null || true
+}
+
+create_lane_project() {
+  case "$kind" in
+    worktree)
+      if git -C "$project_root" show-ref --verify --quiet "refs/heads/$branch"; then
+        git -C "$project_root" worktree add "$lane_project" "$branch" \
+          || coord_die "could not create worktree for $branch at $lane_project (is the branch checked out elsewhere?)"
+      else
+        git -C "$project_root" worktree add -b "$branch" "$lane_project" "$base_ref" \
+          || coord_die "could not create worktree for $branch at $lane_project"
+      fi
+      ;;
+    clone)
+      local project_remote
+      project_remote="${project_remote_opt:-}"
+      if [ -z "$project_remote" ]; then
+        project_remote="$(git -C "$project_root" remote get-url origin 2>/dev/null || true)"
+      fi
+      [ -n "$project_remote" ] || project_remote="$project_root"
+      git clone --quiet "$project_remote" "$lane_project" \
+        || coord_die "failed to clone the lane project: $project_remote"
+      if git -C "$lane_project" show-ref --verify --quiet "refs/remotes/origin/$branch"; then
+        git -C "$lane_project" checkout --quiet -b "$branch" --track "origin/$branch" \
+          || coord_die "could not check out $branch in $lane_project"
+      else
+        local clone_base
+        if git -C "$lane_project" rev-parse --verify --quiet "refs/remotes/origin/$base^{commit}" >/dev/null 2>&1; then
+          clone_base="origin/$base"
+        else
+          clone_base="$base_ref"
+        fi
+        git -C "$lane_project" checkout --quiet -b "$branch" "$clone_base" \
+          || coord_die "could not create $branch in $lane_project"
+      fi
+      ;;
+  esac
+}
+
+created="no"
+if git -C "$lane_project" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  actual_branch="$(lane_project_branch)"
+  [ "$actual_branch" = "$branch" ] \
+    || coord_die "lane project $lane_project is on '$actual_branch', expected '$branch'; refusing to rewrite the branch"
+  created="no"
+elif [ -e "$lane_project" ]; then
+  coord_die "lane project exists but is not a Git checkout: $lane_project"
+else
+  mkdir -p "$lanes_dir"
+  PI_EN_COORD_PROJECT_ROOT="$project_root" \
+    coord_ensure_operational_root_excluded "$lane_root"
+  create_lane_project
+  created="yes"
+fi
+
+ensure_lane_coord
+[ "$(realpath "$lane_coord")" != "$(realpath "$coord_dir")" ] \
+  || coord_die "lane coordination working tree must be isolated from the source coordination clone: $lane_coord"
+
+printf 'mode=%s\n' "$mode"
+printf 'kind=%s\n' "$kind"
+printf 'item=%s\n' "$item_id"
+printf 'lane=%s\n' "$lane_root"
+printf 'project_root=%s\n' "$lane_project"
+printf 'coord_dir=%s\n' "$lane_coord"
+printf 'branch=%s\n' "$branch"
+printf 'base=%s\n' "$base"
+printf 'created=%s\n' "$created"
+
+case "$verb" in
+  create)
+    coord_note "lane ready: $lane_project (branch $branch)"
+    ;;
+  env)
+    printf 'export PI_EN_COORD_PROJECT_ROOT=%q\n' "$lane_project"
+    printf 'export PI_EN_COORD_DIR=%q\n' "$lane_coord"
+    printf 'export PI_EN_WORKSPACE_LANE=%q\n' "$lane_root"
+    printf 'export PI_EN_WORKSPACE_ITEM=%q\n' "$item_id"
+    ;;
+  run)
+    pi_en_serial_roles="$(command -v pi-en-serial-roles || true)"
+    [ -n "$pi_en_serial_roles" ] \
+      || coord_die "pi-en-serial-roles not found on PATH"
+    cd "$lane_project"
+    exec "$pi_en_serial_roles" \
+      --project-root "$lane_project" \
+      --coord-dir "$lane_coord" \
+      --issue "$item_id" \
+      "${serial_args[@]}"
+    ;;
+esac

@@ -52,7 +52,11 @@ after review and verification.
     verification gate on the prepared candidate when the prepared tree changed,
     and then land with `pien coord integrate --land`. Close is blocked until the
     land is recorded. Direct-mode items carry no integration data and behave as
-    before.
+    before. For parallel role work, a project that sets `workspace_mode:
+    issue-branch` can use `pien coord lane ITEM` to create or reuse an isolated
+    issue-branch workspace (project worktree or clone plus its own coordination
+    working clone) and `pien coord lane run ITEM` to run the same per-issue role
+    loop inside it.
 11. Verification events should record exact commands and results. If an item is
     `testable: yes`, run or cite the matching project-repository script under
     `tests/items/.../<item-id>.sh`.

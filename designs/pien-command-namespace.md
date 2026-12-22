@@ -121,6 +121,7 @@ The Pi launch and runtime rows below apply when Pi is selected.
 | `pien coord bootstrap [options]` | `pi-en-bootstrap-coordination [options]` |
 | `pien coord init [options]` | `pi-en-coord-init [options]` |
 | `pien coord clone [options] [remote]` | `pi-en-coord-clone [options] [remote]` |
+| `pien coord lane [options] ITEM` | `pi-en-coord-lane [options] ITEM` |
 | `pien coord status [options]` | `pi-en-coord-status [options]` |
 | `pien coord list [options] TYPE [STATUS]` | `pi-en-coord-list [options] TYPE [STATUS]` |
 | `pien coord show [options] ITEM` | `pi-en-coord-cat [options] ITEM` |

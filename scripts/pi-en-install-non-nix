@@ -9,6 +9,7 @@ command_names=(
   pi-en-bootstrap-coordination
   pi-en-coord-init
   pi-en-coord-clone
+  pi-en-coord-lane
   pi-en-coord-status
   pi-en-coord-list
   pi-en-coord-cat
@@ -38,6 +39,7 @@ removed_command_names=(
   bootstrap-coordination
   agent-coord-init
   agent-coord-clone
+  agent-coord-lane
   agent-coord-status
   agent-coord-list
   agent-coord-cat

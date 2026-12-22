@@ -96,6 +96,17 @@ verification on the prepared candidate, then land (advance the base) before
 close. Review and verification carry when the prepared tree equals the verified
 tree; they reset and the integration gate runs again when the tree changed.
 
+Projects can opt into workspace lanes with `workspace_mode: issue-branch` in
+`.pi-en-coordination.yaml` or the repo manifest. `pien coord lane ITEM` creates
+or reuses the `issue/<item-id>` branch from the integration base, a project
+worktree under `.pi-en/lanes/<item-id>/project`, and a per-lane coordination
+working clone, then prints the lane project root and `PI_EN_COORD_DIR`. Two
+lanes never share a coordination working tree, and re-entry reuses the branch
+without rewriting it. Run the normal per-issue role loop inside a lane with
+`pien coord lane run ITEM -- [serial role args]`, or evaluate `pien coord lane
+env ITEM` before invoking the helpers yourself. Use `--kind clone` when the
+lane lives on another machine. Direct mode remains the default and unchanged.
+
 Other item types live under semantic type directories shared by the coordination
 domain. All requirement classes use the single root-level `requirements/`
 directory while preserving FRQ, QRQ, CRQ item-ID type codes. Decisions, domain

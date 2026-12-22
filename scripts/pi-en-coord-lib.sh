@@ -292,6 +292,93 @@ coord_repo_manifest_list_values() {
   ' "$file"
 }
 
+coord_valid_workspace_mode() {
+  case "$1" in
+    direct|issue-branch) return 0 ;;
+  esac
+  return 1
+}
+
+# Locate the repo manifest that scopes workspace policy for a project. The
+# repo id comes from PI_EN_COORD_REPO_ID or the implementation config; the
+# manifest lives in the coordination clone when one is available.
+coord_workspace_repo_manifest() {
+  local project_root coord_dir repo_id file
+  project_root="${1:-}"
+  coord_dir="${2:-}"
+  [ -n "$project_root" ] || project_root="$(coord_project_root)"
+  [ -n "$coord_dir" ] || coord_dir="$(coord_default_dir)"
+  repo_id="${PI_EN_COORD_REPO_ID:-}"
+  [ -n "$repo_id" ] || repo_id="$(coord_impl_config_value repo_id "$project_root" || true)"
+  [ -n "$repo_id" ] || return 1
+  file="$coord_dir/repos/$repo_id/REPO.md"
+  [ -f "$file" ] || return 1
+  printf '%s\n' "$file"
+}
+
+# Read one workspace policy key from the implementation config, then the repo
+# manifest. Environment overrides are applied by the specific accessor.
+coord_workspace_policy_value() {
+  local key project_root coord_dir value manifest
+  key="$1"
+  project_root="${2:-}"
+  coord_dir="${3:-}"
+  [ -n "$project_root" ] || project_root="$(coord_project_root)"
+  value="$(coord_impl_config_value "$key" "$project_root" || true)"
+  if [ -z "$value" ] \
+    && manifest="$(coord_workspace_repo_manifest "$project_root" "$coord_dir")"; then
+    value="$(coord_repo_manifest_value "$manifest" "$key" || true)"
+  fi
+  printf '%s\n' "$value"
+}
+
+# Resolve the workspace-mode policy. direct is the default so existing
+# projects keep the in-place per-issue role loop.
+coord_workspace_mode() {
+  local project_root coord_dir value
+  project_root="${1:-}"
+  coord_dir="${2:-}"
+  [ -n "$project_root" ] || project_root="$(coord_project_root)"
+  value="${PI_EN_COORD_WORKSPACE_MODE:-}"
+  if [ -z "$value" ]; then
+    value="$(coord_workspace_policy_value workspace_mode "$project_root" "$coord_dir" || true)"
+  fi
+  if [ -z "$value" ]; then
+    printf 'direct\n'
+    return 0
+  fi
+  coord_valid_workspace_mode "$value" \
+    || coord_die "invalid workspace_mode '$value'; expected direct or issue-branch"
+  printf '%s\n' "$value"
+}
+
+coord_valid_workspace_lane_kind() {
+  case "$1" in
+    worktree|clone) return 0 ;;
+  esac
+  return 1
+}
+
+# Resolve the default lane workspace kind. Worktrees are the cheap default;
+# clone is the documented opt-in for lanes on a different machine.
+coord_workspace_lane_kind() {
+  local project_root coord_dir value
+  project_root="${1:-}"
+  coord_dir="${2:-}"
+  [ -n "$project_root" ] || project_root="$(coord_project_root)"
+  value="${PI_EN_COORD_LANE_KIND:-}"
+  if [ -z "$value" ]; then
+    value="$(coord_workspace_policy_value workspace_lane_kind "$project_root" "$coord_dir" || true)"
+  fi
+  if [ -z "$value" ]; then
+    printf 'worktree\n'
+    return 0
+  fi
+  coord_valid_workspace_lane_kind "$value" \
+    || coord_die "invalid workspace_lane_kind '$value'; expected worktree or clone"
+  printf '%s\n' "$value"
+}
+
 coord_registry_path() {
   local coord_dir
   coord_dir="${1:-}"
