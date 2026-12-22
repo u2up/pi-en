@@ -10,6 +10,11 @@ else
   . "$script_dir/pi-en-coord-lib.sh"
 fi
 
+self_path="$(coord_abs "${BASH_SOURCE[0]}" 2>/dev/null || printf '%s' "${BASH_SOURCE[0]}")"
+if [ ! -x "$self_path" ]; then
+  self_path="$(command -v pi-en-coord-integrate 2>/dev/null || printf '%s' pi-en-coord-integrate)"
+fi
+
 usage() {
   cat <<'USAGE'
 pi-en-coord-integrate - record the integration phase of a done coordination item
@@ -29,8 +34,19 @@ Options:
   --base-commit COMMIT       40-character base commit the candidate was prepared on
   --prepared-commit COMMIT   40-character prepared candidate commit (rebased on the base)
   --prepared-tree TREE       40-character tree hash of the prepared candidate
+  --carried BOOL             Override the review/verification carry decision
+                             (true|false) instead of comparing the prepared tree
+  --project-dir DIR          Project checkout used to perform a real land;
+                             default: the coordination project root
+  --remote NAME              Project remote for the compare-and-swap land; default: origin
+  --lease                    Hold an optional coordination-scoped landing lease
+                             around the land only (disabled by default)
+  --lease-ttl SECONDS        Landing lease expiry in seconds; default: 300
   --land                     Record the land (base advanced to the prepared candidate)
-  --landed-commit COMMIT     Base commit after the land; default: prepared commit
+  --landed-commit COMMIT     Record a land without performing it (legacy callers);
+                             when omitted with --land, advance the base with a real
+                             fast-forward / compare-and-swap push and retry on base
+                             movement
   --result TEXT              Result/message text
   --no-pull                  Do not pull/rebase before recording integration
   --no-push                  Commit but do not push after recording integration
@@ -42,6 +58,13 @@ reviewed and verified flags carry; otherwise they reset so the integration gate
 runs again on the prepared candidate. In repo-layout domains, mutating lifecycle
 operations reject issues outside --repo-id scope by default; --force does not
 bypass repo-scope protection.
+
+A real land (--land without --landed-commit) fetches the integration base from
+--remote, re-prepares the candidate when the base moved, and then advances the
+base with a compare-and-swap push. When the re-prepare changes the candidate
+diff the command resets the gate and exits without landing; run review and
+verification again and retry. The landing lease is an optimization only; the
+atomic push remains the correctness primitive and expires on its own.
 USAGE
 }
 
@@ -54,6 +77,11 @@ base_opt=""
 base_commit_opt=""
 prepared_commit_opt=""
 prepared_tree_opt=""
+carried_opt=""
+project_dir_opt=""
+remote="origin"
+lease=0
+lease_ttl=300
 landed_commit_opt=""
 land=0
 pull_first=1
@@ -103,6 +131,30 @@ while [ "$#" -gt 0 ]; do
       prepared_tree_opt="$2"
       shift 2
       ;;
+    --carried)
+      [ "$#" -ge 2 ] || coord_die "--carried requires a value"
+      carried_opt="$2"
+      shift 2
+      ;;
+    --project-dir)
+      [ "$#" -ge 2 ] || coord_die "--project-dir requires a value"
+      project_dir_opt="$2"
+      shift 2
+      ;;
+    --remote)
+      [ "$#" -ge 2 ] || coord_die "--remote requires a value"
+      remote="$2"
+      shift 2
+      ;;
+    --lease)
+      lease=1
+      shift
+      ;;
+    --lease-ttl)
+      [ "$#" -ge 2 ] || coord_die "--lease-ttl requires a value"
+      lease_ttl="$2"
+      shift 2
+      ;;
     --land)
       land=1
       shift
@@ -145,8 +197,15 @@ done
 
 [ -n "$item_query" ] || coord_die "item is required"
 [ -n "$agent_id" ] || coord_die "agent id must not be empty"
+case "$carried_opt" in
+  ""|true|false) ;;
+  *) coord_die "--carried must be true or false: $carried_opt" ;;
+esac
 
 project_dir="$(coord_project_root)"
+if [ -n "$project_dir_opt" ]; then
+  project_dir="$(coord_abs "$project_dir_opt")"
+fi
 coord_dir="$(coord_resolve_dir "$coord_dir_opt")"
 cd "$coord_dir"
 
@@ -195,14 +254,99 @@ validate_commit() {
   fi
 }
 
-now="$(coord_timestamp_iso)"
-actor="$(coord_effective_actor "$agent_id" "$role")"
-event_id="$(coord_next_event_id "$item_path")"
-message_id="$(coord_message_id_for_event "$event_id")"
+# Perform a real, atomic land. The prepared candidate is re-based onto the
+# latest integration base when the base moved, then advanced with a
+# compare-and-swap push that rejects a stale base. Prints nothing and returns:
+#   0  base advanced to the prepared candidate
+#   2  re-prepared candidate changed the diff; the integration gate must re-run
+# A non-zero status other than 2 is fatal.
+real_land() {
+  local current_base recorded_base upstream old_patch_id new_prepared new_tree new_patch_id
+  local carried push_ok lease_acquired attempt max_attempts
 
-candidate="$(mktemp "${TMPDIR:-/tmp}/pi-en-coord-candidate.XXXXXX")"
-trap 'rm -f "$candidate"' EXIT
-cp "$item_path" "$candidate"
+  recorded_base="$(coord_item_value "$item_path" integration_base_commit || true)"
+  [ -n "$recorded_base" ] || coord_die "cannot land without a prepared integration base commit: $item_id"
+  if ! git -C "$project_dir" rev-parse --verify --quiet "${recorded_base}^{commit}" >/dev/null 2>&1; then
+    coord_die "integration base commit is not available in $project_dir: $recorded_base"
+  fi
+  if ! git -C "$project_dir" remote get-url "$remote" >/dev/null 2>&1; then
+    coord_die "project remote '$remote' is not configured in $project_dir; pass --remote or record the land with --landed-commit"
+  fi
+
+  max_attempts=5
+  attempt=0
+  while : ; do
+    attempt=$((attempt+1))
+    if [ "$attempt" -gt "$max_attempts" ]; then
+      coord_die "land did not converge after $max_attempts attempts: $item_id"
+    fi
+    if ! git -C "$project_dir" fetch --quiet --force "$remote" "refs/heads/$base:refs/pi-en/land-base" >/dev/null 2>&1; then
+      coord_die "cannot fetch $base from $remote in $project_dir"
+    fi
+    current_base="$(git -C "$project_dir" rev-parse --verify --quiet refs/pi-en/land-base || true)"
+    [ -n "$current_base" ] || coord_die "cannot resolve fetched base ref for $base"
+
+    if [ "$current_base" = "$prepared_commit" ]; then
+      return 0
+    fi
+
+    if [ "$current_base" != "$recorded_base" ]; then
+      old_patch_id="$(coord_diff_patch_id "$project_dir" "$recorded_base" "$prepared_commit")"
+      upstream="$(git -C "$project_dir" merge-base "$prepared_commit" "$current_base" 2>/dev/null || true)"
+      [ -n "$upstream" ] || upstream="$recorded_base"
+      if ! new_prepared="$(coord_project_rebase_onto "$project_dir" "$current_base" "$upstream" "$prepared_commit")"; then
+        coord_die "rebase conflicts while re-preparing $item_id onto $current_base; resolve and retry"
+      fi
+      new_tree="$(coord_ref_tree "$project_dir" "$new_prepared")"
+      new_patch_id="$(coord_diff_patch_id "$project_dir" "$current_base" "$new_prepared")"
+      carried=false
+      if [ -n "$old_patch_id" ] && [ "$old_patch_id" = "$new_patch_id" ]; then
+        carried=true
+      fi
+      "$self_path" --coord-dir "$coord_dir" --agent-id "$agent_id" --role "$role" \
+        --repo-id "$repo_id_opt" --no-pull --base "$base" \
+        --base-commit "$current_base" --prepared-commit "$new_prepared" \
+        --prepared-tree "$new_tree" --carried "$carried" "$item_path" >/dev/null
+      prepared_commit="$new_prepared"
+      recorded_base="$current_base"
+      if [ "$carried" != "true" ]; then
+        printf 'pi-en-coord: re-prepared %s on %s; integration gate must run again before landing\n' \
+          "$item_id" "$current_base" >&2
+        return 2
+      fi
+    fi
+
+    lease_acquired=0
+    if [ "$lease" = "1" ]; then
+      if coord_land_lease_acquire "$coord_dir" "$agent_id" "$lease_ttl"; then
+        lease_acquired=1
+      else
+        coord_die "landing lease is held by another agent: $item_id"
+      fi
+    fi
+
+    push_ok=0
+    if git -C "$project_dir" push --quiet \
+      --force-with-lease="refs/heads/$base:$current_base" \
+      "$remote" "$prepared_commit:refs/heads/$base" >/dev/null 2>&1; then
+      push_ok=1
+    fi
+
+    if [ "$lease_acquired" = "1" ]; then
+      coord_land_lease_release "$coord_dir" "$agent_id"
+    fi
+
+    if [ "$push_ok" = "1" ]; then
+      if [ "$(git -C "$project_dir" symbolic-ref --quiet --short HEAD 2>/dev/null || true)" = "$base" ]; then
+        git -C "$project_dir" merge --ff-only --quiet "$prepared_commit" >/dev/null 2>&1 || true
+      else
+        git -C "$project_dir" update-ref "refs/heads/$base" "$prepared_commit" 2>/dev/null || true
+      fi
+      return 0
+    fi
+    coord_note "land rejected for $item_id because $base moved; re-preparing"
+  done
+}
 
 if [ "$land" = "1" ]; then
   prepared_commit="$prepared_commit_opt"
@@ -221,8 +365,33 @@ if [ "$land" = "1" ]; then
       coord_die "integration has already landed: $item_id"
     fi
   fi
-  landed_commit="${landed_commit_opt:-$prepared_commit}"
-  validate_commit "landed commit" "$landed_commit"
+
+  if [ -n "$landed_commit_opt" ]; then
+    landed_commit="$landed_commit_opt"
+    validate_commit "landed commit" "$landed_commit"
+  else
+    real_land || land_rc=$?
+    land_rc="${land_rc:-0}"
+    if [ "$land_rc" = "2" ]; then
+      exit 0
+    fi
+    if [ "$land_rc" != "0" ]; then
+      exit "$land_rc"
+    fi
+    landed_commit="$prepared_commit"
+  fi
+fi
+
+now="$(coord_timestamp_iso)"
+actor="$(coord_effective_actor "$agent_id" "$role")"
+event_id="$(coord_next_event_id "$item_path")"
+message_id="$(coord_message_id_for_event "$event_id")"
+
+candidate="$(mktemp "${TMPDIR:-/tmp}/pi-en-coord-candidate.XXXXXX")"
+trap 'rm -f "$candidate"' EXIT
+cp "$item_path" "$candidate"
+
+if [ "$land" = "1" ]; then
   [ -n "$result" ] || result="Landed prepared candidate $prepared_commit on $base at $landed_commit."
   event_type="integrated"
   coord_set_item_values \
@@ -244,12 +413,17 @@ else
     fi
   fi
 
+  carried=false
   verified_tree="$(coord_item_value "$item_path" implementation_tree || true)"
   if [ -n "$verified_tree" ] && [ "$verified_tree" = "$prepared_tree_opt" ]; then
     carried=true
+  fi
+  if [ -n "$carried_opt" ]; then
+    carried="$carried_opt"
+  fi
+  if [ "$carried" = "true" ]; then
     [ -n "$result" ] || result="Prepared candidate $prepared_commit_opt on $base from base commit $base_commit_opt (tree $prepared_tree_opt); verified tree carried."
   else
-    carried=false
     [ -n "$result" ] || result="Prepared candidate $prepared_commit_opt on $base from base commit $base_commit_opt (tree $prepared_tree_opt); integration gate required."
   fi
   event_type="integration_prepared"

@@ -210,7 +210,11 @@ integration helper records `integration_base_commit`,
 `integration_prepared_commit`, `integration_prepared_tree`, and
 `integration_carried`, then `integration_landed: true` and
 `integration_landed_commit` on the land. `reviewed`/`verified` carry when the
-prepared tree equals the verified tree and reset otherwise. Direct-mode items
+prepared tree equals the verified tree and reset otherwise. A land without
+`--landed-commit` performs a real compare-and-swap push: it re-prepares the
+candidate when the base moved, carries the gate when the rebased patch is
+unchanged, resets it otherwise, and records the commit the base actually
+advanced to. Direct-mode items
 (the done reference is on the integration base) carry none of these fields,
 and their close behavior is unchanged.
 

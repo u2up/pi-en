@@ -1775,6 +1775,138 @@ coord_ref_tree() {
   git -C "$project_dir" rev-parse --verify --quiet "${commit}^{tree}" 2>/dev/null || true
 }
 
+# Print a stable patch id for the diff between two commits in the project
+# checkout. Equal patch ids mean the candidate's own diff survived a rebase
+# unchanged, so review and verification can carry across the re-prepare.
+coord_diff_patch_id() {
+  local project_dir base commit
+  project_dir="$1"
+  base="$2"
+  commit="$3"
+  [ -n "$base" ] && [ -n "$commit" ] || return 0
+  git -C "$project_dir" diff "$base" "$commit" 2>/dev/null \
+    | git patch-id --stable 2>/dev/null \
+    | awk '{ print $1 }'
+}
+
+# Rebase SUBJECT onto ONTO, replaying only the commits not reachable from
+# UPSTREAM. The rebase runs in a temporary detached worktree of PROJECT_DIR so
+# the main checkout and any lane worktree are left untouched. Prints the new
+# commit on success and returns non-zero when the rebase conflicts.
+coord_project_rebase_onto() {
+  local project_dir onto upstream subject worktree new_commit
+  project_dir="$1"
+  onto="$2"
+  upstream="$3"
+  subject="$4"
+  worktree="$(mktemp -d "${TMPDIR:-/tmp}/pi-en-rebase.XXXXXX")"
+  rmdir "$worktree"
+  if ! git -C "$project_dir" worktree add --detach --quiet "$worktree" "$subject" >/dev/null 2>&1; then
+    rm -rf "$worktree"
+    coord_note "cannot create a rebase worktree in $project_dir"
+    return 1
+  fi
+  if ! git -C "$worktree" rebase --quiet --onto "$onto" "$upstream" >/dev/null 2>&1; then
+    git -C "$worktree" rebase --abort >/dev/null 2>&1 || true
+    git -C "$project_dir" worktree remove --force "$worktree" >/dev/null 2>&1 || true
+    rm -rf "$worktree"
+    return 1
+  fi
+  new_commit="$(git -C "$worktree" rev-parse HEAD)"
+  git -C "$project_dir" worktree remove --force "$worktree" >/dev/null 2>&1 || true
+  rm -rf "$worktree"
+  printf '%s\n' "$new_commit"
+}
+
+# Landing lease -------------------------------------------------------------
+
+coord_land_lease_file() {
+  printf '%s/.pi-en-landing-lease\n' "$(coord_abs "$1")"
+}
+
+# Print the holder of an unexpired lease, or nothing when the lease is absent
+# or expired. Returning non-zero signals that no active lease is held.
+coord_land_lease_holder() {
+  local file holder expires now
+  file="$1"
+  [ -f "$file" ] || return 1
+  holder="$(sed -n 's/^holder=//p' "$file" | head -n 1)"
+  expires="$(sed -n 's/^expires=//p' "$file" | head -n 1)"
+  case "$expires" in
+    ''|*[!0-9]*) expires=0 ;;
+  esac
+  now="$(date -u +%s)"
+  [ "$expires" -gt "$now" ] || return 1
+  printf '%s\n' "$holder"
+}
+
+# Acquire the coordination-scoped landing lease for HOLDER. The lease is
+# published with the same push/rebase compare-and-swap used for the rest of
+# coordination state, so separate clones serialize the land. Returns 0 when
+# the lease is held by HOLDER and 1 when another unexpired holder owns it.
+coord_land_lease_acquire() {
+  local coord_dir holder ttl file attempt now expires current
+  coord_dir="$1"
+  holder="$2"
+  ttl="${3:-300}"
+  case "$ttl" in
+    ''|*[!0-9]*) ttl=300 ;;
+  esac
+  file="$(coord_land_lease_file "$coord_dir")"
+
+  for attempt in 1 2 3; do
+    ( cd "$coord_dir" && coord_pull_rebase ) >/dev/null 2>&1 || true
+    current="$(coord_land_lease_holder "$file" 2>/dev/null || true)"
+    if [ -n "$current" ] && [ "$current" != "$holder" ]; then
+      return 1
+    fi
+    now="$(date -u +%s)"
+    expires=$((now + ttl))
+    {
+      printf 'holder=%s\n' "$holder"
+      printf 'acquired=%s\n' "$now"
+      printf 'expires=%s\n' "$expires"
+    } >"$file"
+    ( cd "$coord_dir" && git add "$(basename "$file")" ) >/dev/null 2>&1 || true
+    if ( cd "$coord_dir" && coord_git_has_staged_changes ); then
+      ( cd "$coord_dir" && coord_git_commit "$holder" -m "Acquire landing lease" ) >/dev/null 2>&1 || true
+    fi
+    if ( cd "$coord_dir" && git push ) >/dev/null 2>&1; then
+      return 0
+    fi
+    coord_note "landing lease acquire push lost a race; retrying"
+  done
+  return 1
+}
+
+# Release HOLDER's landing lease. Best effort: a lease left behind expires on
+# its own so the CAS push remains the correctness backstop.
+coord_land_lease_release() {
+  local coord_dir holder file attempt current
+  coord_dir="$1"
+  holder="$2"
+  file="$(coord_land_lease_file "$coord_dir")"
+
+  for attempt in 1 2 3; do
+    ( cd "$coord_dir" && coord_pull_rebase ) >/dev/null 2>&1 || true
+    [ -f "$file" ] || return 0
+    current="$(sed -n 's/^holder=//p' "$file" | head -n 1)"
+    if [ -n "$current" ] && [ "$current" != "$holder" ]; then
+      return 0
+    fi
+    rm -f "$file"
+    ( cd "$coord_dir" && git add "$(basename "$file")" ) >/dev/null 2>&1 || true
+    if ( cd "$coord_dir" && coord_git_has_staged_changes ); then
+      ( cd "$coord_dir" && coord_git_commit "$holder" -m "Release landing lease" ) >/dev/null 2>&1 || true
+    fi
+    if ( cd "$coord_dir" && git push ) >/dev/null 2>&1; then
+      return 0
+    fi
+    coord_note "landing lease release push lost a race; retrying"
+  done
+  return 0
+}
+
 coord_append_item_event_message() {
   local file event_id event_type timestamp agent_id role message_id body tmp event_tmp message_tmp ref
   file="$1"

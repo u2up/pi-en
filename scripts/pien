@@ -611,7 +611,7 @@ _pien() {
       coord\ requirements\ coverage) option_words="--project --coordination-dir --designs-dir --output -o --help -h" ;;
       coord\ lane) option_words="--project-root --coord-dir --lanes-dir --base --branch --kind --coord-remote --project-remote --force --help -h" ;;
       coord\ verify) option_words="--coord-dir --agent-id --role --repo-id --pass --fail --block --resume --result --no-pull --no-push --force --help -h" ;;
-      coord\ integrate) option_words="--coord-dir --agent-id --role --repo-id --base --base-commit --prepared-commit --prepared-tree --land --landed-commit --result --no-pull --no-push --force --help -h" ;;
+      coord\ integrate) option_words="--coord-dir --agent-id --role --repo-id --base --base-commit --prepared-commit --prepared-tree --carried --project-dir --remote --lease --lease-ttl --land --landed-commit --result --no-pull --no-push --force --help -h" ;;
       coord\ claim|coord\ done|coord\ review|coord\ close) option_words="--coord-dir --agent-id --role --result --message --no-pull --no-push --force --pass --fail --help -h" ;;
       coord\ bootstrap) option_words="--project-root --root --remote --project --project-key --repo-id --register-repo --implementation-remote --domain-generated-file --generated-requirements-docs --dir --agent-id --bare-only --print-only --dry-run --no-status --help -h" ;;
       coord\ pull|coord\ push|coord\ lint|coord\ repo|coord\ init|coord\ clone|coord\ new) option_words="--coord-dir --repo-id --help -h" ;;
