@@ -68,6 +68,12 @@ On an integration-gate failure the issue is reopened by the reviewer/tester
 failure path and the base is not advanced. Only one land can win at a time:
 the CAS push is the correctness primitive and the optional landing lease is an
 optimization held only around the land.
+
+Worktree lanes share refs and the object store with the source checkout, so the
+land runs from the source checkout and keeps its index and worktree on the
+integration base. Clone lanes own their refs and land in place. The fetched
+integration base ref is scoped to the item so concurrent lanes do not race on a
+single shared ref.
 USAGE
 }
 
@@ -347,6 +353,20 @@ fi
 
 mode="$(coord_workspace_mode "$project_root" "$coord_dir")"
 
+# Print the absolute Git common directory for a checkout. Worktree lanes and
+# the source checkout resolve to the same directory because they share refs and
+# the object store; clone lanes resolve to their own.
+git_common_dir() {
+  ( cd "$1" && coord_abs "$(git rev-parse --git-common-dir 2>/dev/null)" ) 2>/dev/null
+}
+
+shares_object_store() {
+  local a b
+  a="$(git_common_dir "$project_root")" || return 1
+  b="$(git_common_dir "$1")" || return 1
+  [ -n "$a" ] && [ "$a" = "$b" ]
+}
+
 acquire_lock() {
   local lock_file lock_dir old_pid
   lock_file="$1"
@@ -573,13 +593,17 @@ integrate_item() {
   coord="$3"
   branch="$4"
   base="$5"
-  local base_commit candidate upstream prepared prepared_tree attempt prepared_now rc land_args
+  local base_commit candidate upstream prepared prepared_tree attempt prepared_now rc land_args prepare_args
+  local base_ref land_project
 
   note "lane $item: preparing integration on $base"
+  # Scope the fetched base ref to the item: worktree lanes share refs, so a
+  # single refs/pi-en/orchestrate-base would race between concurrent lanes.
+  base_ref="refs/pi-en/orchestrate-base/$item"
   git -C "$project" fetch --quiet --force "$remote_name" \
-    "refs/heads/$base:refs/pi-en/orchestrate-base" \
+    "refs/heads/$base:$base_ref" \
     || { note "lane $item: cannot fetch $base from $remote_name"; return 1; }
-  base_commit="$(git -C "$project" rev-parse --verify --quiet refs/pi-en/orchestrate-base || true)"
+  base_commit="$(git -C "$project" rev-parse --verify --quiet "$base_ref" || true)"
   [ -n "$base_commit" ] || { note "lane $item: cannot resolve the integration base"; return 1; }
   candidate="$(git -C "$project" rev-parse --verify --quiet "refs/heads/$branch^{commit}" || true)"
   [ -n "$candidate" ] || { note "lane $item: cannot resolve the issue branch $branch"; return 1; }
@@ -591,16 +615,31 @@ integrate_item() {
     return 1
   fi
   prepared_tree="$(coord_ref_tree "$project" "$prepared")"
-  "$coord_integrate_cmd" \
-    --coord-dir "$coord" \
-    --agent-id "$agent_id" \
-    --role developer \
-    --base "$base" \
-    --base-commit "$base_commit" \
-    --prepared-commit "$prepared" \
-    --prepared-tree "$prepared_tree" \
-    "$item" \
+  prepare_args=(
+    --coord-dir "$coord"
+    --agent-id "$agent_id"
+    --role developer
+    --base "$base"
+    --base-commit "$base_commit"
+    --prepared-commit "$prepared"
+    --prepared-tree "$prepared_tree"
+  )
+  [ -z "$repo_id" ] || prepare_args+=(--repo-id "$repo_id")
+  prepare_args+=("$item")
+  PI_EN_COORD_PROJECT_ROOT="$project_root" \
+    "$coord_integrate_cmd" "${prepare_args[@]}" \
     || { note "lane $item: integration prepare failed"; return 1; }
+
+  # Land from the checkout that has the integration base checked out. A
+  # worktree lane shares refs with the source checkout, so landing there would
+  # advance refs/heads/$base without refreshing the source index and worktree;
+  # landing from the source checkout keeps it clean. Clone lanes own their refs,
+  # so they land in place.
+  if shares_object_store "$project"; then
+    land_project="$project_root"
+  else
+    land_project="$project"
+  fi
 
   attempt=0
   while :; do
@@ -631,14 +670,16 @@ integrate_item() {
       --agent-id "$agent_id"
       --role developer
       --land
-      --project-dir "$project"
+      --project-dir "$land_project"
       --remote "$remote_name"
     )
+    [ -z "$repo_id" ] || land_args+=(--repo-id "$repo_id")
     if [ "$lease" = "1" ]; then
       land_args+=(--lease --lease-ttl "$lease_ttl")
     fi
     rc=0
-    "$coord_integrate_cmd" "${land_args[@]}" "$item" || rc=$?
+    PI_EN_COORD_PROJECT_ROOT="$project_root" \
+      "$coord_integrate_cmd" "${land_args[@]}" "$item" || rc=$?
     if [ "$rc" = "0" ]; then
       note "lane $item: landed on $base"
       return 0
@@ -655,9 +696,9 @@ integrate_item() {
 drive_lane() {
   local item="$1"
   local lane_out lane_project lane_coord lane_branch lane_base
-  local status reviewed verified integration_required integration_landed
+  local status reviewed verified integration_required integration_landed close_args
 
-  lane_out="$("$coord_lane_cmd" --coord-dir "$coord_dir" "$item")" \
+  lane_out="$("$coord_lane_cmd" --project-root "$project_root" --coord-dir "$coord_dir" "$item")" \
     || { note "lane $item: cannot create or reuse the lane"; return 1; }
   lane_project="$(printf '%s\n' "$lane_out" | sed -n 's/^project_root=//p' | head -n 1)"
   lane_coord="$(printf '%s\n' "$lane_out" | sed -n 's/^coord_dir=//p' | head -n 1)"
@@ -733,12 +774,18 @@ drive_lane() {
   fi
   if integrate_item "$item" "$lane_project" "$lane_coord" "$lane_branch" "$lane_base"; then
     if [ "$close_after_land" = "1" ]; then
-      "$coord_close_cmd" \
-        --coord-dir "$lane_coord" \
-        --agent-id "$agent_id" \
-        --role tester \
-        --result "Orchestrator closed $item after the integration land." \
-        "$item" >/dev/null \
+      close_args=(
+        --coord-dir "$lane_coord"
+        --agent-id "$agent_id"
+        --role tester
+        --result "Orchestrator closed $item after the integration land."
+      )
+      [ -z "$repo_id" ] || close_args+=(--repo-id "$repo_id")
+      close_args+=("$item")
+      # The close subprocess must resolve the project scope from the source
+      # checkout even when the orchestrator runs from another directory.
+      PI_EN_COORD_PROJECT_ROOT="$project_root" \
+        "$coord_close_cmd" "${close_args[@]}" >/dev/null \
         || { note "lane $item: landed but final close failed"; return 1; }
       note "lane $item: closed"
     fi
@@ -751,7 +798,9 @@ lane_log_dir="$(mktemp -d "${TMPDIR:-/tmp}/pi-en-serial-orchestrate.XXXXXX")"
 cleanup_lane_logs() {
   rm -rf "$lane_log_dir"
 }
-trap 'cleanup_lane_logs; release_lock' EXIT INT TERM
+trap 'cleanup_lane_logs; release_lock' EXIT
+trap 'cleanup_lane_logs; release_lock; exit 130' INT
+trap 'cleanup_lane_logs; release_lock; exit 143' TERM
 
 reap_workers() {
   local i pid item remaining_pids=() remaining_items=()

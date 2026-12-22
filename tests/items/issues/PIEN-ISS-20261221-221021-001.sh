@@ -210,9 +210,13 @@ export ORCH_TEST_BARRIER=1
 export ORCH_TEST_BARRIER_N=2
 : >"$ORCH_TEST_CONCURRENCY"
 
-run_orchestrate --issue "$item_a_id" --issue "$item_b_id" \
-  --lanes 2 --max-jobs 2 --max-idle-polls 1 >"$tmp/lanes.out" 2>&1 \
-  || test_fail "two-lane orchestration failed"
+# Run from an unrelated cwd: the orchestrator must resolve the lane's project
+# root from --project-root instead of the process cwd.
+(
+  cd "$tmp"
+  run_orchestrate --issue "$item_a_id" --issue "$item_b_id" \
+    --lanes 2 --max-jobs 2 --max-idle-polls 1 >"$tmp/lanes.out" 2>&1
+) || test_fail "two-lane orchestration failed"
 
 # A bounded run may exit before its final re-pull; refresh the source clone so
 # the assertions observe the pushed lane results.
@@ -222,6 +226,14 @@ for id in "$item_a_id" "$item_b_id"; do
   test_eq "closed" "$(item_status "$id")" "closed lane item $id"
   test_grep '^integration_landed: true$' "$(item_path_for "$id")"
 done
+# The worktree lanes share the source repository refs; a land must leave the
+# source checkout clean and on its base branch, not with a stale index.
+source_status="$(git -C "$tmp/project" status --porcelain)"
+[ -z "$source_status" ] \
+  || test_fail "source checkout is dirty after a worktree-lane land: $source_status"
+test_eq "main" "$(git -C "$tmp/project" symbolic-ref --quiet --short HEAD)" \
+  "source checkout stays on the integration base after a land"
+
 [ -d "$tmp/project/.pi-en/lanes/$item_a_id/project" ] \
   || test_fail "lane A project missing"
 [ -d "$tmp/project/.pi-en/lanes/$item_b_id/project" ] \
