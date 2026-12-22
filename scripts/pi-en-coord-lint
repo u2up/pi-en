@@ -19,7 +19,9 @@ Usage:
 
 Options:
   --coord-dir DIR            Coordination clone; default: PI_EN_COORD_DIR or .pi-en/coordination
-  --project-root DIR         Project repo containing tests/items; default: parent of coord dir
+  --project-root DIR         Project repo containing tests/items; default: project root
+                             derived from the coordination dir by stripping a
+                             .pi-en/coordination suffix, else the coord dir parent
   --repo-id ID               Repo whose repo-scoped issue tests are available
   --all-repos                Validate all repo-scoped items structurally; do not require
                              repo-scoped issue tests unless --repo-id resolves one repo
@@ -137,7 +139,18 @@ coord_dir="$(coord_resolve_dir "$coord_dir_opt")"
 if [ -n "$project_root_opt" ]; then
   project_root="$(coord_abs "$project_root_opt")"
 else
-  project_root="$(dirname "$coord_dir")"
+  # Derive the implementation repo root from the resolved coordination dir.
+  # Project-local layouts place coordination at <project>/.pi-en/coordination,
+  # so strip that suffix (and any trailing path) rather than assuming the
+  # coordination clone sits directly under the project root.
+  case "$coord_dir" in
+    */.pi-en/coordination|*/.pi-en/coordination/*)
+      project_root="${coord_dir%%/.pi-en/coordination*}"
+      ;;
+    *)
+      project_root="$(dirname "$coord_dir")"
+      ;;
+  esac
 fi
 
 resolved_repo_id=""

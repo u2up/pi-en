@@ -326,6 +326,10 @@ if pi-en-coord-lint \
 fi
 chmod +x "tests/items/issues/$item_id.sh"
 
+# Default project root: without --project-root, lint derives the implementation
+# repo from the project-local coordination dir rather than its parent.
+pi-en-coord-lint --coord-dir .pi-en/coordination >/dev/null
+
 # Observe filesystem calls only within the scan process (not repo selection or
 # the separate coverage generator). Both duplicate issues probe the same path.
 cat >"$tmp/trace-scan.cjs" <<'NODE'
