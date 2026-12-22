@@ -39,6 +39,8 @@ Options:
                        source coordination clone origin
   --project-remote URL Remote for clone lanes; default: the source project
                        origin, then the source project path
+  --allow-stale-coord  Create the lane even when the source coordination
+                       checkout has uncommitted or unpushed changes
   --force              Create the lane even when workspace_mode is direct
   -h, --help           Show this help
 
@@ -74,6 +76,7 @@ branch_opt=""
 kind_opt=""
 coord_remote_opt=""
 project_remote_opt=""
+allow_stale_coord=0
 force=0
 
 while [ "$#" -gt 0 ]; do
@@ -117,6 +120,10 @@ while [ "$#" -gt 0 ]; do
       [ "$#" -ge 2 ] || coord_die "--project-remote requires a value"
       project_remote_opt="$2"
       shift 2
+      ;;
+    --allow-stale-coord)
+      allow_stale_coord=1
+      shift
       ;;
     --force)
       force=1
@@ -265,6 +272,26 @@ absolutize_coord_remote() {
   esac
 }
 
+ensure_source_coord_synced() {
+  local ahead sync_ref commits
+  if [ "$allow_stale_coord" = "1" ]; then
+    return 0
+  fi
+  if coord_git_checkout_dirty "$coord_dir"; then
+    coord_die "source coordination checkout $coord_dir has uncommitted changes; commit and push them (pien coord push) or pass --allow-stale-coord to create the lane from the remote anyway"
+  fi
+  ahead="$(coord_git_ahead_of_sync "$coord_dir")"
+  [ "$ahead" != "0" ] || return 0
+  sync_ref="$(coord_git_sync_ref "$coord_dir" || true)"
+  commits="$(git -C "$coord_dir" log --oneline --no-decorate "$sync_ref..HEAD" 2>/dev/null | tr '\n' ';' || true)"
+  coord_note "source coordination checkout $coord_dir has $ahead commit(s) not on $sync_ref; pushing them before creating the lane"
+  if ( cd "$coord_dir" && coord_push_rebase_retry ); then
+    coord_note "pushed $ahead pending coordination commit(s) to $sync_ref"
+    return 0
+  fi
+  coord_die "source coordination checkout $coord_dir has $ahead commit(s) not on $sync_ref and the push failed (${commits%;}); push the coordination clone (pien coord push) or pass --allow-stale-coord to create the lane from the remote anyway"
+}
+
 ensure_lane_coord() {
   local remote
   if git -C "$lane_coord" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
@@ -273,6 +300,7 @@ ensure_lane_coord() {
   if [ -e "$lane_coord" ]; then
     coord_die "lane coordination path exists but is not a Git checkout: $lane_coord"
   fi
+  ensure_source_coord_synced
   remote="${coord_remote_opt:-}"
   if [ -z "$remote" ]; then
     remote="$(git -C "$coord_dir" remote get-url origin 2>/dev/null || true)"
@@ -343,6 +371,7 @@ if git -C "$lane_project" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
 elif [ -e "$lane_project" ]; then
   coord_die "lane project exists but is not a Git checkout: $lane_project"
 else
+  ensure_source_coord_synced
   mkdir -p "$lanes_dir"
   PI_EN_COORD_PROJECT_ROOT="$project_root" \
     coord_ensure_operational_root_excluded "$lane_root"

@@ -1120,6 +1120,56 @@ coord_git_has_worktree_changes() {
   ! git diff --quiet --exit-code || [ -n "$(git ls-files --others --exclude-standard)" ]
 }
 
+# Return 0 when a Git checkout has staged, unstaged, or untracked changes.
+# Untracked files that match .gitignore are ignored.
+coord_git_checkout_dirty() {
+  local repo
+  repo="$1"
+  if ! git -C "$repo" diff --quiet --exit-code 2>/dev/null; then
+    return 0
+  fi
+  if ! git -C "$repo" diff --cached --quiet --exit-code 2>/dev/null; then
+    return 0
+  fi
+  [ -n "$(git -C "$repo" ls-files --others --exclude-standard 2>/dev/null)" ]
+}
+
+# Print the ref a coordination checkout syncs against: the configured branch
+# upstream when present, otherwise the origin remote-tracking branch for the
+# current branch or origin's default branch. Prints nothing when no remote ref
+# can be determined.
+coord_git_sync_ref() {
+  local repo upstream branch head
+  repo="$1"
+  upstream="$(git -C "$repo" rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>/dev/null || true)"
+  if [ -n "$upstream" ]; then
+    printf '%s\n' "$upstream"
+    return 0
+  fi
+  branch="$(git -C "$repo" symbolic-ref --quiet --short HEAD 2>/dev/null || true)"
+  if [ -n "$branch" ] \
+    && git -C "$repo" rev-parse --verify --quiet "refs/remotes/origin/$branch^{commit}" >/dev/null 2>&1; then
+    printf 'origin/%s\n' "$branch"
+    return 0
+  fi
+  head="$(git -C "$repo" symbolic-ref --quiet refs/remotes/origin/HEAD 2>/dev/null || true)"
+  if [ -n "$head" ]; then
+    printf '%s\n' "${head#refs/remotes/}"
+    return 0
+  fi
+  return 1
+}
+
+# Print the number of commits on HEAD that the coordination sync ref does not
+# contain. Prints 0 when no sync ref can be determined.
+coord_git_ahead_of_sync() {
+  local repo ref
+  repo="$1"
+  ref="$(coord_git_sync_ref "$repo" || true)"
+  [ -n "$ref" ] || { printf '0\n'; return 0; }
+  git -C "$repo" rev-list --count "$ref..HEAD" 2>/dev/null || printf '0\n'
+}
+
 coord_validate_subject() {
   local subject
   subject="$1"

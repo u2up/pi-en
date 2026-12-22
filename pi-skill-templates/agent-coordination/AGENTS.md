@@ -102,7 +102,11 @@ or reuses the `issue/<item-id>` branch from the integration base, a project
 worktree under `.pi-en/lanes/<item-id>/project`, and a per-lane coordination
 working clone, then prints the lane project root and `PI_EN_COORD_DIR`. Two
 lanes never share a coordination working tree, and re-entry reuses the branch
-without rewriting it. Run the normal per-issue role loop inside a lane with
+without rewriting it. Before cloning the lane coordination tree, lane creation
+refuses a source checkout with uncommitted changes and pushes any commits ahead
+of its remote, so a lane never silently starts from stale coordination; pass
+`--allow-stale-coord` to create the lane from the remote state anyway. Run the
+normal per-issue role loop inside a lane with
 `pien coord lane run ITEM -- [serial role args]`, or evaluate `pien coord lane
 env ITEM` before invoking the helpers yourself. Use `--kind clone` when the
 lane lives on another machine. Direct mode remains the default and unchanged.
